@@ -58,9 +58,9 @@ fallback_soc() {
 }
 
 # Values from the addioCable bridge that the IONIQ 6 only sends on can1, which is not in the DLT trace:
-# 12V battery voltage and the warmest part of the battery
+# 12V battery voltage, the warmest part of the battery and the battery heater power
 bridge_vals() {
-    for _bv in v12:ev-12v tmax:ev-temp-max; do
+    for _bv in v12:ev-12v tmax:ev-temp-max heat:ev-heater; do
         _bf="$BR/${_bv#*:}"
         [ -s "$_bf" ] || continue
         _av=$(tr -d '\r\n ' 2>/dev/null < "$_bf" || echo "")

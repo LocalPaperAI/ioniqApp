@@ -197,6 +197,9 @@ Item {
         var h = (!m || (m.heatPwrInstant < 0 && m.batteryPwrInstant < 0))
                 ? ((o.htw || 0) + (o.bcw || 0)) / 1000
                 : (Math.max(0, m.heatPwrInstant || 0) + Math.max(0, m.batteryPwrInstant || 0)) / 1000
+        // Battery heater from the bridge: the car's own value stays behind while parked
+        if (root.b.heat > 0) h = root.b.heat / 1000
+        else if (root.b.heat === 0) h = Math.max(0, (m ? m.batteryPwrInstant : o.bcw) || 0) / 1000
         root.clim = root.kw(m ? m.consumptionPwr : -1, o.clw)
         root.elec = root.kw(m ? m.electricPwrInstant : -1, o.elw)
         root.now = root.chg
