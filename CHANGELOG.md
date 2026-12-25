@@ -4,6 +4,34 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.14] — 2026-12-25 — Reliable HV Battery Pre-conditioning, CarPlay Ultra Side-Dock Fix, Wired-Only AIO Install Support & Security Hardening
+
+- **Manual HV Battery Pre-conditioning stays active reliably (`addioCable#66`):**
+  - Tightens the battery-conditioning keep-alive cadence (`2 s` instead of `5 s`), signals `libhudshim.so` (`/run/om_precond_own`) while manual heating is active so stock Navigation cannot cancel it mid-cycle when no EV charger route is set, sends a clean cancel frame if the service stops, and verifies an electric vehicle powertrain before transmitting on CAN.
+- **CarPlay Ultra / Apps "Side" dock preference respected (`addioCable#62`):**
+  - Selecting **Side** for the CarPlay status bar in **IONIQ Control** now explicitly stages `viewAreaStatusBarEdge = 2` whenever Vehicle State / CarPlay Ultra is active so iOS places the dock on the side with accurate safe-area geometry.
+- **All-in-One USB stick installs IONIQ Tools cleanly even on wired-only cars:**
+  - If an All-in-One USB stick is plugged into a Linux Gen5W_L car without supported wireless hardware/firmware (for example an EV6 without an external USB Wi-Fi adapter), **IONIQ Tools** now starts live immediately, finishes the USB marker cleanly, and writes an accurate summary to `INSTALL.log` instead of leaving `deploy-all` unconsumed.
+- **Safety, SSH, firewall, uninstall & privacy hardening:**
+  - **SSH & Wi-Fi security:** Dropbear SSH now enforces public-key-only logins (`-s`), opens only the configured SSH TCP port instead of all `wlan0` ports, removes its firewall rule cleanly when disabled or uninstalled, and automatically restores the Wireless CarPlay/Android Auto hotspot if a client Wi-Fi connection attempt fails.
+  - **Vehicle CAN & safety fuses:** Speed-limit warning mute (`SLI`) refuses blind CAN frames on unrecognized vehicle families, Bluelink Remote Climate seat heating adds a `3DHigh` platform check and a 16-minute Cycle-1 safety cutoff, normal toggles preserve tripped `boot.trial` / `hudshim.trial` safety fuses, USB verification fails closed if `sha256sum` is missing or the stick is read-only, and uninstall restores OTA/Fast-Boot/Boot-Logo/SSH cleanly.
+  - **Crash-log pointer preservation & licensing:** Log redaction no longer mangles 48-bit `0x7f...` memory addresses in crash backtraces while still masking MACs and VINs, adds USB Wi-Fi `wpa_cli` log collection, ships the full GNU `GPL-3.0` `LICENSE`, and pins CI/Release GitHub Actions by commit SHA.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-precond.sh`: Maintains `/run/om_precond_own` (`0644`, Smack `*`) across a `2 s` (`900`-tick) `0x4ED` refresh loop so `libhudshim.so` drops `AppNavi`'s idle `0x04ED`/`0x00C7` cancel frames while manual preconditioning is active; traps `TERM`/`INT` via `on_term()` to emit `send_cancel` once and clean state files; requires positive `is_positive_ev()` (`ev` or `auto:ev`) before CAN TX.
+- `backend/ioniqapp-ctl.sh`:
+  - Stages `2` into `/run/iap2bt/cpaac.dock` when `dock.conf=stock` (`Side`) and `vs_listen` is active (`addioCable#62`).
+  - Splits `ensure_ssh_fw_open()` / `close_ssh_fw()` (port-scoped `tcp --dport $SSH_PORT`) from `ensure_firewall_wlan()` (`ESTABLISHED,RELATED`), passes `-s` to `dropbear`, tracks `$BASE/ssh_enabled`, preserves tripped `>= 3` `boot.trial` / `hudshim.trial` counters (`reset_trial_if_untripped`), and restores `iap2_bridge.sh` SoftAP if `cmd_wifi_connect` fails.
+- `backend/ioniq-sli.sh`, `backend/ioniq-rclimate.sh`: Refuses `trigger` when mode is `off` (unless `--force`) and refuses `can4ae` on `unknown` USM CAN family unless `$BASE/sli_3mode` is present; adds `is_3dhigh_platform()` (`CANService` `argv[2]` `2|3` or `-dt:4`) and a 960 s `ST_SENT_TS` Cycle-1 neutral-frame deadline in `ioniq-rclimate.sh`.
+- `deploy/payload.sh`: Adds early Gen5W_L platform sanity check, fail-closed `sha256sum` enforcement, read-only USB `consume_marker` reboot-loop guard (`MARKER_RO=1`), live `ioniqapp-boot.sh start` + `deploy-all` consumption when chained `iap2/payload.sh` preflight refuses, and full `ioniq-ota.sh off` / `ioniq-fastboot.sh release` / `ioniq-bootlogo.sh restore` / Dropbear + firewall cleanup on `uninstall`.
+- `backend/collect_logs.sh`, `tests/redact.sh`: Removes bare `|0x` from `mask_hex12_macs` (preserving `0x7f1234567890` pointers), adds `/run/iap2bt/usb-wpa` fallback, and adds regression tests.
+- `LICENSE`, `README.md`, `.github/workflows/release.yml`: Adds verbatim GNU GPL-3.0 `LICENSE`, clarifies single reversible `systemd` unit in `README.md`, splits `build-usb-packages` (`contents: read`) from `publish-release` (`contents: write`, `refs/tags/v*` only, no `--clobber`), pins all actions to 40-char commit SHAs, and fixes prefix tag boundary matching in changelog extraction.
+</details>
+
+---
+
 ## [v2.8.13] — 2026-12-25 — Instant Backend Startup & Status Loading When Opening IONIQ Control
 
 - **Instant backend loading when opening IONIQ Control (~1–2 ms instead of 2–4 seconds):**

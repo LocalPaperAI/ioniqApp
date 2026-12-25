@@ -1080,6 +1080,19 @@ get_carplay_mode() {
     esac
 }
 
+reset_trial_if_untripped() {
+    _tf=$1
+    [ -f "$_tf" ] || return 0
+    _tv=$(tr -d '\r\n ' < "$_tf" 2>/dev/null || echo 0)
+    case "$_tv" in ''|*[!0-9]*) _tv=0 ;; esac
+    if [ "$_tv" -lt 3 ]; then
+        printf '0\n' > "$_tf" 2>/dev/null || true
+        chsmack -a '_' "$_tf" 2>/dev/null || true
+    else
+        log "fuse tripped ($_tf=$_tv >= 3): preserving trip state (use iap2_bridge.sh reset-fuse to clear)"
+    fi
+}
+
 cmd_carplay_mode() {
     _raw=$(printf '%s' "${IQ_EXTRA:-both}" | tr 'A-Z' 'a-z' | tr -d '\r\n ')
     case "$_raw" in
@@ -1102,8 +1115,7 @@ cmd_carplay_mode() {
     printf '%s\n' "$m" > "$IAP2_RUN/mode"
     chmod 644 "$IAP2_RUN/mode" 2>/dev/null || true
     chsmack -a '*' "$IAP2_RUN/mode" 2>/dev/null || true
-    printf '0\n' > /rw_data/om/iap2/boot.trial 2>/dev/null || true
-    chsmack -a '_' /rw_data/om/iap2/boot.trial 2>/dev/null || true
+    reset_trial_if_untripped /rw_data/om/iap2/boot.trial
     sync 2>/dev/null || true
     log "carplay_mode: saved mode=$m"
     if ap_is_actually_running || pidof iap2bt >/dev/null 2>&1; then
@@ -1216,7 +1228,9 @@ cmd_carplay_ultra() {
     [ -f "$_vsb" ] || _vsb="/rw_data/om/b/iap2_bridge.sh"
     if [ "$_um" = "off" ]; then
         rm -f /rw_data/om/iap2/vs_listen /rw_data/om/iap2/vs_cmd "$IAP2_RUN/cpaac.vspi" "$IAP2_RUN/cpaac.ultra" "$IAP2_RUN/cpaac.apps" "$IAP2_RUN/vs-cmd" /tmp/CANService 2>/dev/null || true
-        [ ! -f /rw_data/om/iap2/dock.conf ] && rm -f "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+        if [ ! -f /rw_data/om/iap2/dock.conf ] || [ "$(tr -d '\r\n ' < /rw_data/om/iap2/dock.conf 2>/dev/null)" = "stock" ]; then
+            rm -f "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+        fi
         if [ -f "$IAP2_RUN/cpaac.ids" ]; then
             sed -i -e 's/,vehicleStateProtocol//g' -e 's/,altScreen//g' -e 's/,uiSync//g' "$IAP2_RUN/cpaac.ids" 2>/dev/null || true
         fi
@@ -1270,12 +1284,15 @@ cmd_carplay_ultra() {
             chmod 644 "$IAP2_RUN/cpaac.vspi" 2>/dev/null || true
             chsmack -a '*' "$IAP2_RUN/cpaac.vspi" 2>/dev/null || true
         }
-        if [ ! -s /rw_data/om/iap2/dock.conf ] || [ "$(tr -d '\r\n ' < /rw_data/om/iap2/dock.conf 2>/dev/null)" = "1" ]; then
+        _dc_cur=$(tr -d '\r\n ' < /rw_data/om/iap2/dock.conf 2>/dev/null || echo "")
+        if [ -z "$_dc_cur" ] || [ "$_dc_cur" = "1" ]; then
             printf '1\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
-        elif [ "$(tr -d '\r\n ' < /rw_data/om/iap2/dock.conf 2>/dev/null)" = "stock" ]; then
-            rm -f "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+        elif [ "$_dc_cur" = "stock" ] || [ "$_dc_cur" = "2" ]; then
+            printf '2\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
         fi
         if [ -f "$IAP2_RUN/cpaac.ids" ] && grep -q '^enabledFeatures=..*' "$IAP2_RUN/cpaac.ids" 2>/dev/null && \
            ! grep -q 'vehicleStateProtocol' "$IAP2_RUN/cpaac.ids" 2>/dev/null; then
@@ -1473,7 +1490,13 @@ cmd_carplay_dock() {
             printf 'stock\n' > /rw_data/om/iap2/dock.conf
             chmod 644 /rw_data/om/iap2/dock.conf 2>/dev/null || true
             chsmack -a '*' /rw_data/om/iap2/dock.conf 2>/dev/null || true
-            rm -f "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            if [ -d "$IAP2_RUN" ] && [ -f /rw_data/om/iap2/vs_listen ]; then
+                printf '2\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+                chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+                chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            else
+                rm -f "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            fi
             _m=$(msg cp_dock_side)
             ;;
     esac
@@ -3078,10 +3101,45 @@ release_wifi_lock() {
     _cur=$(awk '{print $1}' "$LOCK_DIR/pid" 2>/dev/null || echo "")
     [ "$_cur" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null || true
 }
+ensure_ssh_fw_open() {
+    W=${1:-}
+    if command -v iptables >/dev/null 2>&1; then
+        if [ -n "$W" ]; then
+            while iptables -D INPUT -i "$W" -p tcp --dport "$SSH_PORT" -j DROP 2>/dev/null; do :; done
+        fi
+        iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || true
+        iptables -C OUTPUT -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null || iptables -I OUTPUT 1 -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null || true
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        if [ -n "$W" ]; then
+            while ip6tables -D INPUT -i "$W" -p tcp --dport "$SSH_PORT" -j DROP 2>/dev/null; do :; done
+        fi
+        ip6tables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || ip6tables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || true
+        ip6tables -C OUTPUT -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null || ip6tables -I OUTPUT 1 -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null || true
+    fi
+}
+
+close_ssh_fw() {
+    if command -v iptables >/dev/null 2>&1; then
+        while iptables -D INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null; do :; done
+        while iptables -D OUTPUT -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null; do :; done
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        while ip6tables -D INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null; do :; done
+        while ip6tables -D OUTPUT -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null; do :; done
+    fi
+}
+
 ensure_firewall_wlan() {
     W=$1
     if command -v iptables >/dev/null 2>&1; then
-        iptables -C INPUT -i "$W" -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -i "$W" -j ACCEPT 2>/dev/null || true
+        if iptables -C INPUT -i "$W" -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+           iptables -I INPUT 1 -i "$W" -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
+            :
+        else
+            iptables -C INPUT -i "$W" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+            iptables -I INPUT 1 -i "$W" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
+        fi
         iptables -C OUTPUT -o "$W" -j ACCEPT 2>/dev/null || iptables -I OUTPUT 1 -o "$W" -j ACCEPT 2>/dev/null || true
     fi
 }
@@ -3383,10 +3441,9 @@ cmd_carplay_live_on() {
     mkdir -p /rw_data/om/iap2 2>/dev/null
     rm -f /rw_data/om/iap2/wiredboot "$IAP2_RUN/cpaac.off" 2>/dev/null || true
     printf '1\n' > /rw_data/om/iap2/autostart
-    echo 0 > /rw_data/om/iap2/boot.trial
-    [ -f /rw_data/om/iap2/hudshim.trial ] && echo 0 > /rw_data/om/iap2/hudshim.trial
-    chsmack -a '_' /rw_data/om/iap2/autostart /rw_data/om/iap2/boot.trial 2>/dev/null || true
-    [ -f /rw_data/om/iap2/hudshim.trial ] && chsmack -a '_' /rw_data/om/iap2/hudshim.trial 2>/dev/null || true
+    chsmack -a '_' /rw_data/om/iap2/autostart 2>/dev/null || true
+    reset_trial_if_untripped /rw_data/om/iap2/boot.trial
+    reset_trial_if_untripped /rw_data/om/iap2/hudshim.trial
     ensure_carplay_service_enabled
 
     # Stop any existing CarPlay stack + client Wi-Fi so we never spawn duplicate racing stacks
@@ -3453,10 +3510,9 @@ cmd_carplay_autostart_on() {
     mkdir -p /rw_data/om/iap2 2>/dev/null
     rm -f /rw_data/om/iap2/wiredboot "$IAP2_RUN/cpaac.off" 2>/dev/null || true
     printf '1\n' > /rw_data/om/iap2/autostart
-    echo 0 > /rw_data/om/iap2/boot.trial
-    [ -f /rw_data/om/iap2/hudshim.trial ] && echo 0 > /rw_data/om/iap2/hudshim.trial
-    chsmack -a '_' /rw_data/om/iap2/autostart /rw_data/om/iap2/boot.trial 2>/dev/null || true
-    [ -f /rw_data/om/iap2/hudshim.trial ] && chsmack -a '_' /rw_data/om/iap2/hudshim.trial 2>/dev/null || true
+    chsmack -a '_' /rw_data/om/iap2/autostart 2>/dev/null || true
+    reset_trial_if_untripped /rw_data/om/iap2/boot.trial
+    reset_trial_if_untripped /rw_data/om/iap2/hudshim.trial
     ensure_carplay_service_enabled
     sync 2>/dev/null || true
     printf '{"ok":true,"message":"Avvio automatico CarPlay al boot: ATTIVO."}\n'
@@ -3471,7 +3527,7 @@ cmd_carplay_autostart_off() {
 cmd_carplay_hudshim_on() {
     mkdir -p /rw_data/om/iap2 "$IAP2_RUN" 2>/dev/null || true
     rm -f /rw_data/om/iap2/nohudshim "$IAP2_RUN/hudshim.off" 2>/dev/null || true
-    [ -f /rw_data/om/iap2/hudshim.trial ] && { echo 0 > /rw_data/om/iap2/hudshim.trial; chsmack -a '_' /rw_data/om/iap2/hudshim.trial 2>/dev/null || true; }
+    reset_trial_if_untripped /rw_data/om/iap2/hudshim.trial
     sync 2>/dev/null || true
     log "carplay_hudshim_on: enabled (loaded=$(hudshim_is_loaded && echo 1 || echo 0))"
     printf '{"ok":true,"hudshim_enabled":true,"message":"Filtro TBT Cluster/HUD attivato."}\n'
@@ -3556,11 +3612,7 @@ cmd_ssh_enable() {
     fi
 
     W=$(first_wl)
-    if command -v iptables >/dev/null 2>&1; then
-        [ -n "$W" ] && ensure_firewall_wlan "$W"
-        iptables -C INPUT -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p tcp --dport "$SSH_PORT" -j ACCEPT 2>/dev/null || true
-        iptables -C OUTPUT -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null || iptables -I OUTPUT 1 -p tcp --sport "$SSH_PORT" -j ACCEPT 2>/dev/null || true
-    fi
+    ensure_ssh_fw_open "$W"
 
     # Stop only previous listener (preserve active SSH sessions if possible)
     if [ -f "$LAN_DIR/db.pid" ]; then
@@ -3576,16 +3628,16 @@ cmd_ssh_enable() {
     case "$DB" in
         *dropbearmulti)
             if command -v setsid >/dev/null 2>&1; then
-                setsid "$DB" dropbear -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
+                setsid "$DB" dropbear -s -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
             else
-                nohup "$DB" dropbear -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
+                nohup "$DB" dropbear -s -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
             fi
             ;;
         *)
             if command -v setsid >/dev/null 2>&1; then
-                setsid "$DB" -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
+                setsid "$DB" -s -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
             else
-                nohup "$DB" -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
+                nohup "$DB" -s -e -m -r "$HK" -p "0.0.0.0:$SSH_PORT" -P "$LAN_DIR/db.pid" </dev/null >> "$LOG_FILE" 2>&1 &
             fi
             ;;
     esac
@@ -3594,7 +3646,11 @@ cmd_ssh_enable() {
     ip4=""
     [ -n "$W" ] && ip4=$(ip -o -4 addr show dev "$W" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | sed -n '1p')
     if ssh_is_running; then
-        log "ssh_enable: listening on 0.0.0.0:$SSH_PORT (ip=$ip4)"
+        mkdir -p "$BASE" 2>/dev/null || true
+        : > "$BASE/ssh_enabled" 2>/dev/null || true
+        chmod 644 "$BASE/ssh_enabled" 2>/dev/null || true
+        chsmack -a '_' "$BASE/ssh_enabled" 2>/dev/null || true
+        log "ssh_enable: listening on 0.0.0.0:$SSH_PORT (key-only -s, ip=$ip4)"
         printf '{"ok":true,"running":true,"port":%d,"ip":"%s","message":"SSH attivo su porta %d (nessun riavvio richiesto)."}\n' \
             "$SSH_PORT" "$(jesc "$ip4")" "$SSH_PORT"
     else
@@ -3604,12 +3660,14 @@ cmd_ssh_enable() {
 }
 
 cmd_ssh_disable() {
+    rm -f "$BASE/ssh_enabled" /rw_data/ioniqapp/ssh_enabled 2>/dev/null || true
     if [ -f "$LAN_DIR/db.pid" ]; then
         kill "$(cat "$LAN_DIR/db.pid" 2>/dev/null)" 2>/dev/null || true
         rm -f "$LAN_DIR/db.pid" 2>/dev/null
     fi
     pkill -f 'dropbearmulti dropbear' 2>/dev/null || true
     pkill -x dropbear 2>/dev/null || true
+    close_ssh_fw
     sleep 1
     log "ssh_disable: stopped"
     printf '{"ok":true,"running":false,"port":%d,"message":"SSH disattivato."}\n' "$SSH_PORT"
@@ -4083,6 +4141,30 @@ EOF
 
     if [ $ok -ne 1 ]; then
         log "wifi_connect: association failed for [$ssid] (hs_fail=$hs_fail)"
+        if [ "$ap_was_running" = "true" ]; then
+            _apb=""
+            for _cand in /rw_data/om/iap2/iap2_bridge.sh /rw_data/om/iap2_bridge.sh /rw_data/om/b/iap2_bridge.sh; do
+                [ -x "$_cand" ] && { _apb="$_cand"; break; }
+            done
+            if [ -n "$_apb" ]; then
+                log "wifi_connect: restoring addioCable SoftAP via $_apb"
+                if grep -q 'ap-restore)' "$_apb" 2>/dev/null; then
+                    if command -v setsid >/dev/null 2>&1; then
+                        setsid /bin/sh "$_apb" ap-restore </dev/null >> "$LOG_FILE" 2>&1 &
+                    else
+                        nohup /bin/sh "$_apb" ap-restore </dev/null >> "$LOG_FILE" 2>&1 &
+                    fi
+                else
+                    ensure_iap2_fifos
+                    if command -v setsid >/dev/null 2>&1; then
+                        setsid /bin/sh "$_apb" bootrun </dev/null >> "$LOG_FILE" 2>&1 &
+                    else
+                        nohup /bin/sh "$_apb" bootrun </dev/null >> "$LOG_FILE" 2>&1 &
+                    fi
+                    echo "$!" > "$IAP2_RUN/bootrun.pid" 2>/dev/null || true
+                fi
+            fi
+        fi
         if [ "$hs_fail" = "1" ]; then
             printf '{"ok":false,"error":"assoc_failed","ap_was_running":%s,"message":"Password errata per %s."}\n' "$ap_was_running" "$(jesc "$ssid")"
         else

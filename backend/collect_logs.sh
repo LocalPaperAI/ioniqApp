@@ -184,7 +184,7 @@ redact_stream() {
     }
     function mask_hex12_macs(str,    out, m, h, low) {
         out = ""
-        while (match(str, "(bt_mac=|mac=|bssid=|device_id=|Device ID is 0x|ID: |0x)" hex12_re)) {
+        while (match(str, "(bt_mac=0x|bt_mac=|mac=0x|mac=|bssid=0x|bssid=|device_id=0x|device_id=|Device ID is 0x|ID: )" hex12_re)) {
             m = substr(str, RSTART, RLENGTH)
             if (substr(str, RSTART + RLENGTH, 1) ~ /[0-9A-Fa-f]/) {
                 out = out substr(str, 1, RSTART + RLENGTH - 1)
@@ -582,7 +582,21 @@ redact_file() {
     echo ""
 
     echo "== Wi-Fi, Network & SocketCAN =="
-    command -v wpa_cli >/dev/null 2>&1 && { echo "-- wpa_cli status --"; wpa_cli -p /var/run/wpa_supplicant -i wlan0 status 2>&1 || true; }
+    if command -v wpa_cli >/dev/null 2>&1; then
+        echo "-- wpa_cli status --"
+        if [ -e /var/run/wpa_supplicant/wlan0 ]; then
+            wpa_cli -p /var/run/wpa_supplicant -i wlan0 status 2>&1 || true
+        elif [ -d /run/iap2bt/usb-wpa ]; then
+            _uif=$(ls /run/iap2bt/usb-wpa 2>/dev/null | head -n 1 || true)
+            if [ -n "$_uif" ]; then
+                wpa_cli -p /run/iap2bt/usb-wpa -i "$_uif" status 2>&1 || true
+            else
+                wpa_cli -p /run/iap2bt/usb-wpa status 2>&1 || true
+            fi
+        else
+            wpa_cli -p /var/run/wpa_supplicant -i wlan0 status 2>&1 || true
+        fi
+    fi
     command -v iw >/dev/null 2>&1 && { echo "-- iw dev wlan0 info --"; iw dev wlan0 info 2>&1 || true; }
     command -v wl >/dev/null 2>&1 && { echo "-- wl status/chanspec --"; wl -i wlan0 status 2>&1 || true; wl -i wlan0 chanspec 2>&1 || true; }
     command -v ip >/dev/null 2>&1 && {

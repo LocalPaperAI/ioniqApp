@@ -33,6 +33,8 @@ if [ -f "$BB" ]; then
 fi
 
 LOG="$usb_root/IONIQAPP-INSTALL.log"
+BASE=/rw_data/ioniqapp
+MARKER_RO=0
 usb_fsync() {
     "$BB" sync 2>/dev/null || sync 2>/dev/null || true
     for _p in "$@"; do
@@ -48,6 +50,10 @@ log() {
     "$BB" sync 2>/dev/null || sync 2>/dev/null || true
 }
 reboot_hu() {
+    if [ "${MARKER_RO:-0}" = "1" ]; then
+        log "WARN: reboot skipped because USB marker could not be consumed (read-only stick; /run/ioniqapp_usb_done set)"
+        return 0
+    fi
     "$BB" sync 2>/dev/null || sync 2>/dev/null || true
     # Detach reboot into /tmp and exit payload.sh immediately so synchronous USB listeners
     # (SINON usbautomount / ERIS) release open handles on $usb_root and never deadlock
@@ -99,6 +105,11 @@ consume_marker() {
         _cm_b=$(basename "$_cm_f" | tr 'A-Z' 'a-z')
         if [ "$_cm_b" = "$_cm_want" ] || [ "$_cm_b" = "${_cm_want}.txt" ]; then
             mv -f "$_cm_f" "$usb_root/$1.done" 2>/dev/null || rm -f "$_cm_f" 2>/dev/null || true
+            if [ -f "$_cm_f" ]; then
+                MARKER_RO=1
+                log "WARN: failed to consume marker $_cm_f (read-only USB stick?) - writing /run/ioniqapp_usb_done and skipping reboot"
+                : > /run/ioniqapp_usb_done 2>/dev/null || true
+            fi
         fi
     done
 }
@@ -113,18 +124,21 @@ notify_popup() {
 }
 
 chain_next() {
-    [ "${IONIQAIO_NO_CHAIN:-0}" = "1" ] && exit 0
+    [ "${IONIQAIO_NO_CHAIN:-0}" = "1" ] && return 0
     if [ -f "$usb_root/iap2/payload.sh" ]; then
         rm -f "$usb_root/payload.carplay.sh" 2>/dev/null || true
-        IONIQAIO_FROM_IQ=1 exec /bin/sh "$usb_root/iap2/payload.sh" "$usb_root"
+        IONIQAIO_FROM_IQ=1 /bin/sh "$usb_root/iap2/payload.sh" "$usb_root"
+        return $?
     fi
     if [ -f "$usb_root/payload.carplay.sh" ]; then
-        IONIQAIO_FROM_IQ=1 exec /bin/sh "$usb_root/payload.carplay.sh" "$usb_root"
+        IONIQAIO_FROM_IQ=1 /bin/sh "$usb_root/payload.carplay.sh" "$usb_root"
+        return $?
     fi
     if [ -f "$usb_root/payload.wifi.sh" ]; then
-        exec /bin/sh "$usb_root/payload.wifi.sh" "$usb_root"
+        /bin/sh "$usb_root/payload.wifi.sh" "$usb_root"
+        return $?
     fi
-    exit 0
+    return 0
 }
 
 has_carplay_payload() {
@@ -138,7 +152,27 @@ if has_marker uninstall-ioniqapp || has_marker uninstall-all || has_marker unins
         COMBINED_UNINSTALL=1
     fi
     log "=== uninstall-ioniqapp start usb_root=$usb_root combined=$COMBINED_UNINSTALL ==="
-    [ -x /rw_data/ioniqapp/bin/ioniqapp-boot.sh ] && /bin/sh /rw_data/ioniqapp/bin/ioniqapp-boot.sh stop 2>/dev/null || true
+    [ -x "$BASE/bin/ioniq-ota.sh" ] && /bin/sh "$BASE/bin/ioniq-ota.sh" off >/dev/null 2>&1 || true
+    [ -x "$BASE/bin/ioniq-fastboot.sh" ] && /bin/sh "$BASE/bin/ioniq-fastboot.sh" release >/dev/null 2>&1 || true
+    [ -x "$BASE/bin/ioniq-bootlogo.sh" ] && /bin/sh "$BASE/bin/ioniq-bootlogo.sh" restore >/dev/null 2>&1 || true
+    for _dpf in "$BASE/ssh/db.pid" /rw_data/lan/db.pid; do
+        if [ -f "$_dpf" ]; then
+            _dp=$(cat "$_dpf" 2>/dev/null || echo "")
+            [ -n "$_dp" ] && kill "$_dp" 2>/dev/null || true
+            rm -f "$_dpf" 2>/dev/null || true
+        fi
+    done
+    pkill -f 'dropbearmulti dropbear' 2>/dev/null || true
+    pkill -x dropbear 2>/dev/null || true
+    if command -v iptables >/dev/null 2>&1; then
+        while iptables -D INPUT -p tcp --dport 2222 -j ACCEPT 2>/dev/null; do :; done
+        while iptables -D OUTPUT -p tcp --sport 2222 -j ACCEPT 2>/dev/null; do :; done
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        while ip6tables -D INPUT -p tcp --dport 2222 -j ACCEPT 2>/dev/null; do :; done
+        while ip6tables -D OUTPUT -p tcp --sport 2222 -j ACCEPT 2>/dev/null; do :; done
+    fi
+    [ -x "$BASE/bin/ioniqapp-boot.sh" ] && /bin/sh "$BASE/bin/ioniqapp-boot.sh" stop 2>/dev/null || true
     pkill -x ioniqappd 2>/dev/null || true
     pkill -x ioniqtermd 2>/dev/null || true
     for _m in \
@@ -186,6 +220,7 @@ if has_marker uninstall-ioniqapp || has_marker uninstall-all || has_marker unins
     echo "IONIQ Tools (ioniqApp) uninstalled cleanly at $(date 2>/dev/null || echo 0)." > "$usb_root/IONIQAPP-UNINSTALLED.txt" 2>/dev/null || true
     log "uninstalled cleanly (combined=$COMBINED_UNINSTALL, IONIQAPP-UNINSTALLED.txt written)"
     chain_next
+    exit $?
 fi
 
 # ---- 2. PRIVACY-REDACTED LOG & BUG-REPORT COLLECTOR (no reboot) ------------------------------
@@ -241,6 +276,7 @@ if [ "$WANT_IQ_COLLECT" = "1" ]; then
     fi
     if ! has_marker deploy-ioniqapp && ! has_marker deploy-ioniqapp-reboot && ! has_marker deploy-all; then
         chain_next
+        exit $?
     fi
 fi
 
@@ -259,6 +295,12 @@ fi
 if [ "$DO_DEPLOY" = "1" ]; then
     log "=== $MARKER start usb_root=$usb_root ==="
 
+    # Early platform gate: refuse before touching /rw_data if not a writable Linux Gen5W_L unit
+    if [ ! -d /app/share/AppHomeScreen ] || [ ! -w /rw_data ]; then
+        log "REFUSED: unsupported or read-only target (require /app/share/AppHomeScreen and writable /rw_data) - unit untouched"
+        exit 1
+    fi
+
     if [ ! -d "$usb_root/ioniqapp" ]; then
         log "ERROR: missing ioniqapp/ directory on stick - unit untouched"
         exit 1
@@ -269,13 +311,21 @@ if [ "$DO_DEPLOY" = "1" ]; then
         log "ERROR: missing ioniqapp/SHA256SUMS on stick (fail-closed) - unit untouched"
         exit 1
     fi
+    SHA256_BIN=""
     if command -v sha256sum >/dev/null 2>&1; then
-        if ! ( cd "$usb_root/ioniqapp" && sha256sum -c SHA256SUMS >> "$LOG" 2>&1 ); then
-            log "ERROR: ioniqapp/SHA256SUMS check FAILED - unit untouched"
-            exit 1
-        fi
-        log "ioniqapp/SHA256SUMS verified OK"
+        SHA256_BIN="sha256sum"
+    elif "$BB" sha256sum </dev/null >/dev/null 2>&1; then
+        SHA256_BIN="$BB sha256sum"
     fi
+    if [ -z "$SHA256_BIN" ]; then
+        log "FAIL: sha256sum missing - refusing unverified install"
+        exit 1
+    fi
+    if ! ( cd "$usb_root/ioniqapp" && $SHA256_BIN -c SHA256SUMS >> "$LOG" 2>&1 ); then
+        log "ERROR: ioniqapp/SHA256SUMS check FAILED - unit untouched"
+        exit 1
+    fi
+    log "ioniqapp/SHA256SUMS verified OK"
 
     if [ ! -f "$usb_root/ioniqapp/bin/ioniq-qmlpatch" ]; then
         log "ERROR: missing ioniqapp/bin/ioniq-qmlpatch on stick - unit untouched"
@@ -371,6 +421,7 @@ if [ "$DO_DEPLOY" = "1" ]; then
             log "handing over to addioCable deploy despite IONIQ Tools QML refusal (collect armed)"
             "$BB" sync 2>/dev/null || sync 2>/dev/null || true
             chain_next
+            exit $?
         fi
         exit 1
     fi
@@ -399,7 +450,7 @@ if [ "$DO_DEPLOY" = "1" ]; then
         [ -f "${_a}addon.conf" ] || continue
         _id=${_a%/}; _id=${_id##*/}; _new="/rw_data/ioniqapp/addons/.$_id.new"
         rm -rf "$_new"; mkdir -p "$_new"
-        if ( cd "$_a" && sha256sum -c SHA256SUMS ) >> "$LOG" 2>&1 && cp -f "$_a"* "$_new/" && chmod 755 "$_new"/*; then
+        if ( cd "$_a" && $SHA256_BIN -c SHA256SUMS ) >> "$LOG" 2>&1 && cp -f "$_a"* "$_new/" && chmod 755 "$_new"/*; then
             rm -rf "/rw_data/ioniqapp/addons/$_id"
             mv "$_new" "/rw_data/ioniqapp/addons/$_id"
             log "add-on installed: $_id"
@@ -478,19 +529,34 @@ if [ "$DO_DEPLOY" = "1" ]; then
     fi
 
     if [ "$CARPLAY_DEPLOYING" = "1" ]; then
-        # Hand over directly to addioCable deploy + reboot (addioCable arms unified `collect` after deploy completes).
+        # Hand over to addioCable deploy + reboot (addioCable arms unified `collect` after deploy completes).
         log "DONE: IONIQ Tools staged & ioniqapp.service enabled; handing over to addioCable deploy + reboot"
         "$BB" sync 2>/dev/null || sync 2>/dev/null || true
-        chain_next
+        if chain_next; then
+            exit 0
+        fi
+        log "WARN: addioCable wireless deploy refused/failed - starting IONIQ Tools live instead"
+        /bin/sh "$BASE/bin/ioniqapp-boot.sh" start >> "$LOG" 2>&1 || true
+        pkill -x AppHomeScreen 2>/dev/null || true
+        pkill -x Statusbar 2>/dev/null || true
+        consume_marker deploy-all
+        _skip_msg="IONIQ Tools installed and started live; wireless CarPlay/AA skipped because wireless preflight refused this unit (see INSTALL.log above)."
+        log "$_skip_msg"
+        printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$_skip_msg" >> "$usb_root/INSTALL.log" 2>/dev/null || true
+        usb_fsync "$LOG" "$usb_root/INSTALL.log" "$usb_root/deploy-all.done" "$usb_root"
+        notify_popup "IONIQ Tools - Installed" "IONIQ Tools started live; wireless CarPlay/AA skipped (preflight refused — see INSTALL.log)."
+        exit 0
     fi
 
     # Auto-arm collect-ioniqapp (non-empty 2B file) so next USB insert collects diagnostic logs in 1 step!
     printf '1\n' > "$usb_root/collect-ioniqapp" 2>/dev/null || true
 
-    if [ "$DO_REBOOT" = "1" ]; then
+    if [ "$DO_REBOOT" = "1" ] && [ "${MARKER_RO:-0}" != "1" ]; then
         log "installed /rw_data/ioniqapp -> rebooting as requested (collect-ioniqapp armed for next insert)"
         reboot_hu
         exit 0
+    elif [ "$DO_REBOOT" = "1" ]; then
+        log "WARN: reboot skipped due to read-only USB marker - starting IONIQ Tools live instead"
     fi
 
     # Start daemon + bind-mount QML live and reload AppHomeScreen (~3s, zero reboot!)
@@ -505,7 +571,9 @@ if [ "$DO_DEPLOY" = "1" ]; then
     cat /tmp/ioniqapp-boot.log >> "$LOG" 2>/dev/null || true
     "$BB" sync 2>/dev/null || sync 2>/dev/null || true
     chain_next
+    exit $?
 fi
 
 # ---- 4. Hand over to existing CarPlay / Wi-Fi payload if present -----------------------------
 chain_next
+exit $?

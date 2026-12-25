@@ -617,8 +617,8 @@ detect_usm_can_family() {
             return 0
             ;;
     esac
-    # 3-mode ISLA_OptUsmSta / fallback (M-CAN 0x04AE d7=0x01 Off)
-    printf '04ae:%s' "${_ver:-unknown}"
+    # Unknown vehicle USM family (require explicit $BASE/sli_3mode for 0x04AE)
+    printf 'unknown:%s' "${_ver:-unknown}"
 }
 
 prime_usm_initial_request() {
@@ -689,6 +689,10 @@ apply_sli() {
         _fam_ver=$(detect_usm_can_family)
         _fam=${_fam_ver%%:*}
         _can_tag="$_fam"
+        if [ "$_fam" = "unknown" ] && [ ! -f "$BASE/sli_3mode" ]; then
+            log_sli "REFUSED can4ae TX: unknown vehicle USM CAN family ($_fam_ver) and $BASE/sli_3mode not set"
+            return 1
+        fi
         if ensure_busctl_stage; then
             case "$_fam" in
                 00c2)
@@ -711,7 +715,7 @@ apply_sli() {
                         ay 11 0 19 8 0 0 0 0 0 0 0 0 >/dev/null 2>&1
                     _rc2=$?
                     ;;
-                *)
+                04ae)
                     # AppSetup 3DHigh 3-mode ISLA_OptUsmSta -> Off (3, raw=1): 04 ae 08 00 02 08 20 00 00 00 01
                     "$BUSCTL_STAGE" call com.lge.car.micom /Can com.lge.car.micom.can SetCANMicomRecv \
                         ay 11 4 174 8 0 2 8 32 0 0 0 1 >/dev/null 2>&1
@@ -720,6 +724,10 @@ apply_sli() {
                     "$BUSCTL_STAGE" call com.lge.car.micom /Can com.lge.car.micom.can SetCANMicomRecv \
                         ay 11 4 174 8 0 2 8 32 0 0 0 0 >/dev/null 2>&1
                     _rc2=$?
+                    ;;
+                *)
+                    log_sli "REFUSED can4ae TX: unsupported vehicle USM CAN family ($_fam_ver)"
+                    return 1
                     ;;
             esac
             _can_rc="${_rc1}/${_rc2}"
@@ -804,7 +812,22 @@ case "${1:-state}" in
         echo ""
         ;;
     trigger)
-        _tm=$(normalize_mode "${2:-$(get_mode)}")
+        _force=0
+        _arg_mode=""
+        shift
+        for _a in "$@"; do
+            case "$_a" in
+                --force) _force=1 ;;
+                *) [ -z "$_arg_mode" ] && _arg_mode="$_a" ;;
+            esac
+        done
+        _cfg_mode=$(get_mode)
+        if [ "$_cfg_mode" = "off" ] && [ "$_force" != "1" ]; then
+            log_sli "trigger refused: SLI mode is off (pass --force to override)"
+            echo "off"
+            exit 0
+        fi
+        _tm=$(normalize_mode "${_arg_mode:-$_cfg_mode}")
         [ "$_tm" = "off" ] && _tm="can4ae"
         apply_sli "manual_test" "$_tm"
         ;;

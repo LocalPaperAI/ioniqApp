@@ -4,7 +4,7 @@
 
 **Native OOTB Control Suite & Terminal for Hyundai, Kia & Genesis Gen5W_L (`1920×720`)**
 
-*Seamless Home Grid apps for Wireless CarPlay, SSH, Wi-Fi management, EU Speed Limit Info (SLI), Auto-Confirm boot disclaimer, and a real PTY terminal — works across Hyundai (`eco3.0` & `new2.0`), Kia (`new2.0`), and Genesis (`qml_genesis`) with zero rootfs modifications.*
+*Seamless Home Grid apps for Wireless CarPlay, SSH, Wi-Fi management, EU Speed Limit Info (SLI), Auto-Confirm boot disclaimer, and a real PTY terminal — works across Hyundai (`eco3.0` & `new2.0`), Kia (`new2.0`), and Genesis (`qml_genesis`) with zero firmware binary modifications (adds only one reversible systemd service unit).*
 
 [![Target](https://img.shields.io/badge/Target-Hyundai%20%7C%20Kia%20%7C%20Genesis%20Gen5W__L%20(260128%20%7C%20260820)-00A4E4?style=flat-square)](docs/ARCHITECTURE.md)
 [![UI](https://img.shields.io/badge/UI-Qt%205.4%20QML%20(eco3.0%20%7C%20new2.0%20%7C%20genesis)-14D4B6?style=flat-square)](#screenshots)

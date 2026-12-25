@@ -30,6 +30,7 @@ PGF="$RUNDIR/rclimate.pgid"
 IDX="$RUNDIR/rclimate.idx"
 MAXF="$RUNDIR/rclimate.max"
 ST="$RUNDIR/rclimate.st"
+ST_TS="$RUNDIR/rclimate.st_ts"
 NEW="$RUNDIR/rclimate.new"
 EXT_ACTF="$RUNDIR/rclimate.ext_active"
 BUSCTL_STAGE="$RUNDIR/TmsRemoteApp"
@@ -194,11 +195,44 @@ hv_soc_ok() {
     return 0
 }
 
+# Verify 3DHigh / 3DExtend platform before transmitting 3DHigh-only CAN 0x4A2 seat-heat frames.
+# Refuse on 2D SecondeLow (CANService argv[2] == 0) or unknown platforms.
+is_3dhigh_platform() {
+    [ "${IONIQAPP_MOCK:-0}" = "1" ] && return 0
+    _saw_cs=0
+    for _pdir in /proc/[0-9]*; do
+        [ -r "$_pdir/cmdline" ] || continue
+        _a0=$(tr '\0' '\n' < "$_pdir/cmdline" 2>/dev/null | sed -n '1p')
+        case "$_a0" in
+            /run/*|/tmp/*) continue ;;
+            */CANService|CANService)
+                _saw_cs=1
+                _a2=$(tr '\0' '\n' < "$_pdir/cmdline" 2>/dev/null | sed -n '3p')
+                case "$_a2" in
+                    2|3) return 0 ;;
+                    0)   return 1 ;;
+                esac
+                ;;
+        esac
+    done
+    if [ "$_saw_cs" = "0" ]; then
+        for _p in $(pidof AppHomeScreen 2>/dev/null) $(pidof ApplicationManager 2>/dev/null); do
+            _dt=$(tr '\0' '\n' < "/proc/$_p/cmdline" 2>/dev/null | sed -n 's/^-dt:\([0-9][0-9]*\)$/\1/p' | sed -n '1p')
+            [ "$_dt" = "4" ] && return 0
+        done
+    fi
+    return 1
+}
+
 # Send CAN 0x4A2 in micommanager UART wire form using pure POSIX octal escapes
 tx4a2() {
     if [ "${IONIQAPP_MOCK:-0}" = "1" ] || [ ! -c "$TTY" ]; then
         log_rc "SEATS (sim): TX 0x4A2 $*"
         return 0
+    fi
+    if ! is_3dhigh_platform; then
+        log_rc "SEATS REFUSED: non-3DHigh or unknown platform (0x4A2 TX blocked)"
+        return 1
     fi
     x=0
     seq=""
@@ -257,6 +291,7 @@ parse_tmu11_line() {
 
 # In-memory watcher state (persists across loop ticks and Linux suspend-to-RAM)
 ST_MEM="idle"
+ST_SENT_TS=0
 SEAT_SESSION=0
 EXT_REM=0
 EXT_NUM=0
@@ -291,7 +326,9 @@ extend_cancel() {
         log_rc "SEATS: extended cycle cancelled ($_why) -> neutral frame"
         seats_neutral
         ST_MEM="idle"
+        ST_SENT_TS=0
         echo "idle" > "$ST"
+        rm -f "$ST_TS" 2>/dev/null || true
     fi
     SEAT_SESSION=0
     tmu_service_ctl 0 "$EXT_GEN"
@@ -342,7 +379,9 @@ process_line() {
                 seats_neutral
             fi
             ST_MEM="idle"
+            ST_SENT_TS=0
             echo "idle" > "$ST"
+            rm -f "$ST_TS" 2>/dev/null || true
             SEAT_SESSION=0
             ;;
         *"Remote Start URI[/evc/startFATC]"*)
@@ -414,6 +453,8 @@ process_line() {
             elif [ "$ST_MEM" = "want" ]; then
                 [ "$NO_TX" = "0" ] && seats_on
                 ST_MEM="sent"; echo "sent" > "$ST"
+                ST_SENT_TS=$(now_s)
+                echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
                 SEAT_SESSION=1
             fi
             ;;
@@ -473,7 +514,7 @@ process_line() {
                     log_rc "SEATS: vehicle ON -> neutral frame"
                     seats_neutral
                 fi
-                ST_MEM="idle"; echo "idle" > "$ST"
+                ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true
                 SEAT_SESSION=0
             elif [ "$_i3" = "1" ]; then
                 CAR_ON=0
@@ -521,7 +562,7 @@ process_line() {
                         if [ "$ST_MEM" = "sent" ]; then
                             [ "$NO_TX" = "0" ] && { log_rc "SEATS: IGN3 off -> neutral frame"; seats_neutral; }
                         fi
-                        case "$ST_MEM" in sent|want) ST_MEM="idle"; echo "idle" > "$ST" ;; esac
+                        case "$ST_MEM" in sent|want) ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true ;; esac
                         SEAT_SESSION=0
                     fi
                 fi
@@ -556,7 +597,7 @@ extend_launch() {
         EXT_REM=0
         if [ "$ST_MEM" = "sent" ]; then
             seats_neutral
-            ST_MEM="idle"; echo "idle" > "$ST"
+            ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true
         fi
         SEAT_SESSION=0
         IN_LAUNCH=0
@@ -605,7 +646,9 @@ extend_launch() {
         log_rc "SEATS: re-applying front seats level $(seat_level) for extended cycle $EXT_NUM"
         seats_on
         ST_MEM="sent"
+        ST_SENT_TS=$(now_s)
         echo "sent" > "$ST"
+        echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
     fi
 
     tmu_service_ctl 0 "$EXT_GEN"
@@ -613,7 +656,32 @@ extend_launch() {
     IN_LAUNCH=0
 }
 
+check_seat_deadline() {
+    [ "$ST_MEM" = "sent" ] || return 0
+    [ "$EXT_ACTIVE" = "0" ] || return 0
+    if [ "$ST_SENT_TS" -le 0 ] && [ -f "$ST_TS" ]; then
+        ST_SENT_TS=$(cat "$ST_TS" 2>/dev/null || echo 0)
+    fi
+    case "$ST_SENT_TS" in ''|*[!0-9]*) ST_SENT_TS=0 ;; esac
+    if [ "$ST_SENT_TS" -le 0 ]; then
+        ST_SENT_TS=$(now_s)
+        echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
+        return 0
+    fi
+    _now=$(now_s)
+    if [ $((_now - ST_SENT_TS)) -ge "$MAX_EXT_S" ]; then
+        log_rc "SEATS: Cycle-1 wall-clock fallback (${MAX_EXT_S}s) reached without stop/IGN3=0 -> neutral frame"
+        seats_neutral
+        ST_MEM="idle"
+        ST_SENT_TS=0
+        echo "idle" > "$ST"
+        rm -f "$ST_TS" 2>/dev/null || true
+        SEAT_SESSION=0
+    fi
+}
+
 check_ext_timers() {
+    check_seat_deadline
     [ "$EXT_ACTIVE" = "1" ] || return 0
     if [ "$(extend_cycles)" = "0" ]; then
         extend_cancel "disabled in UI"
@@ -791,6 +859,7 @@ case "${1:-seatstate}" in
     sim_once)
         # Deterministic single-pass simulation entrypoint for automated tests
         ST_MEM=$(cat "$ST" 2>/dev/null || echo "idle")
+        [ -f "$ST_TS" ] && ST_SENT_TS=$(cat "$ST_TS" 2>/dev/null || echo 0)
         scan_dlt
         act_on_lines
         ;;
@@ -802,7 +871,12 @@ case "${1:-seatstate}" in
         log_rc "==== remote-climate watcher started (seats=$(seat_level), extend=+$(extend_cycles), log=$(log_enabled)) ===="
         : > "$NEW"
         ST_MEM=$(cat "$ST" 2>/dev/null || echo "idle")
-        [ "$ST_MEM" = "sent" ] || { ST_MEM="idle"; echo "idle" > "$ST"; }
+        if [ "$ST_MEM" = "sent" ]; then
+            [ -f "$ST_TS" ] && ST_SENT_TS=$(cat "$ST_TS" 2>/dev/null || echo 0)
+            case "$ST_SENT_TS" in ''|*[!0-9]*|0) ST_SENT_TS=$(now_s); echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true ;; esac
+        else
+            ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true
+        fi
         # Seed initial DLT index without firing TX side-effects on stale historical sessions,
         # while still capturing an already-running live Cycle 1 if IGN3[1] is currently active.
         if [ ! -f "$IDX" ] && [ -z "${IONIQAPP_SIM_FEED:-}" ]; then
