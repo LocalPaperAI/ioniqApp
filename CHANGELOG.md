@@ -4,6 +4,19 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.15] — 2026-12-25 — French EV Power Telemetry Label Polish (`#23`)
+
+- **Clearer French EV battery power labels in the Split-Screen EV Panel (`#23`, thanks `@kelyaenn`!):**
+  - Replaces the literal translations `"vers batterie"` / `"hors batterie"` with natural French EV terminology: **`"régénération"`** (power flowing into the battery) and **`"consommation"`** (power drawn from the battery).
+
+<details>
+<summary>Technical details</summary>
+
+- `ui/lang_fr.js`: Updates `"into battery"` → `"régénération"` and `"from battery"` → `"consommation"` (`check_i18n.py` verified across all 6 languages).
+</details>
+
+---
+
 ## [v2.8.14] — 2026-12-25 — Reliable HV Battery Pre-conditioning, CarPlay Ultra Side-Dock Fix, Wired-Only AIO Install Support & Security Hardening
 
 - **Manual HV Battery Pre-conditioning stays active reliably (`addioCable#66`):**
