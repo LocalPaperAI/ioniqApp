@@ -1657,12 +1657,13 @@ cmd_carplay_corners() {
             _m=$(msg cp_corners_rounded)
             ;;
         square)
-            printf 'masks=1\nviewarea=1\nfeature=1\n' > /rw_data/om/iap2/corners.conf
+            printf 'masks=1\nviewarea=1\n' > /rw_data/om/iap2/corners.conf
             chmod 644 /rw_data/om/iap2/corners.conf 2>/dev/null || true
             chsmack -a '*' /rw_data/om/iap2/corners.conf 2>/dev/null || true
-            printf 'masks=1\nviewarea=1\nfeature=1\n' > "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
+            printf 'masks=1\nviewarea=1\n' > "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
             chmod 644 "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
             chsmack -a '*' "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
+            rm -f "$IAP2_RUN/cpaac.ultra.backoff" 2>/dev/null || true
             _m=$(msg cp_corners_square)
             ;;
     esac

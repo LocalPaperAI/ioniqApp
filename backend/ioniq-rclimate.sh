@@ -4,9 +4,11 @@
 #   2. Front seat auto-ventilation (CAN 0x04A2 states 3/4/5) on warm/cooling & Vent-Only starts.
 #   3. Summer "Vent-Only" mode (no PTC heater, no A/C compressor, Fresh Air intake, blower step 4):
 #        - off:    stock Bluelink climate
-#        - smart:  normal non-heating/non-LO Bluelink starts run Vent-Only (+ Seat Ventilation),
-#                  while Bluelink "Max Cooling" (LO / 17.0 C, tempvalue <= 0x06) keeps full A/C
-#                  and "Max Heating" (heating1 != 0 or defrost != 0) keeps full heating
+#        - smart:  Normal Bluelink starts => normal A/C cooling / heating (no change);
+#                  Max Cooling (LO / 17.0 C, tempvalue <= 0x06) => max cooling (no change);
+#                  Max Heating (heating1 != 0 or defrost != 0) => Vent-Only (+ Seat Ventilation,
+#                  cancelling Defrost/Rear Defogger/Wheel Heat) when outside temp >= Seat Cool Low
+#                  threshold (vent_t1 in autoheat.conf), else full Max Heating (no change)
 #        - always: every non-defrost remote start runs Vent-Only (+ Seat Ventilation)
 #   4. Air-intake / Recirculation override (stock | fresh | recirc via 0x049F d4 = 0xF3 / 0xF7).
 #   5. Configurable Min / Max climatization duration (5..1440 min, up to 24 hours):
@@ -52,7 +54,7 @@ MIN_CYCLE_S=${IONIQAPP_MIN_CYCLE_S:-120}
 MAX_EXT_S=${IONIQAPP_MAX_EXT_S:-960}
 IGN3_CONFIRM_S=${IONIQAPP_IGN3_CONFIRM_S:-30}
 
-PAT='\[RSC\]|\[REQUEST\]|\[Climate\]|\[POWER\]|\[CAR_IF\]|SHVU|SeatHeat|seatheatopt|HeatVent|Seat/Vent|RemoteService|Teleheating|TeleSeat|OBC_WakeUP|EV_MMCanOBCWakeup|SetTMU|04 a2 08|04 a0 08|04 9f 08|04 ca 08|00 3d 08'
+PAT='\[RSC\]|\[REQUEST\]|\[Climate\]|\[POWER\]|\[CAR_IF\]|SHVU|SeatHeat|seatheatopt|HeatVent|Seat/Vent|RemoteService|Teleheating|TeleSeat|OBC_WakeUP|EV_MMCanOBCWakeup|SetTMU|04 a2 08|04 a1 08|04 a0 08|04 9f 08|04 ca 08|00 3d 08'
 
 smack_open() {
     command -v chsmack >/dev/null 2>&1 && chsmack -a '_' "$@" 2>/dev/null || true
@@ -571,12 +573,20 @@ is_3dhigh_platform() {
     return 1
 }
 
-# Closed-whitelist 3DHigh M-CAN TX (0x049F, 0x04A0, 0x04A2, 0x04CA only) via micommanager SetCANMicomRecv
-# (serialized by micommanager_userspace), with atomic /dev/ttyS1 UART fallback if busctl is absent.
+# Closed-whitelist 3DHigh M-CAN TX (0x049F, 0x04A0, 0x04A1[d1-only], 0x04A2, 0x04CA) via micommanager
+# SetCANMicomRecv (serialized by micommanager_userspace), with atomic /dev/ttyS1 UART fallback if busctl is absent.
 tx_mcan11() {
     _hi=$1; _lo=$2; shift 2
     case "$_hi:$_lo" in
         4:159|4:160|4:162|4:202) ;;
+        4:161)
+            # 0x04A1 shares d0/d3 with side windows: strictly permit rear-window defogger d1 ONLY!
+            if [ "${1:-}" != "255" ] || [ "${3:-}" != "255" ] || [ "${4:-}" != "255" ] || \
+               [ "${5:-}" != "255" ] || [ "${6:-}" != "255" ] || [ "${7:-}" != "255" ] || [ "${8:-}" != "255" ]; then
+                log_rc "CAN REFUSED: 0x04A1 non-defogger byte pattern ($*)"
+                return 1
+            fi
+            ;;
         *) log_rc "CAN REFUSED: non-whitelisted ID $_hi:$_lo"; return 1 ;;
     esac
     if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
@@ -660,9 +670,37 @@ seats_neutral() {
 #   - Fresh Air (Recirc OFF):  0x049F d[4] = 0xF3 (243)
 #   - Recirculation ON:        0x049F d[4] = 0xF7 (247)
 apply_vent_only_hvac() {
+    _cyc=${1:-1}
     _fan=$(clamp_fan "$RC_VENT_FAN")
     _d1=$(( ((_fan + 1) * 16) + 15 ))
-    log_rc "HVAC: applying Vent-Only (blower=$_fan, A/C=OFF, HEAT=OFF, intake=Fresh)"
+    log_rc "HVAC: applying Vent-Only (blower=$_fan, A/C=OFF, HEAT=OFF, intake=Fresh, from_max_heat=$SMART_FROM_MAX_HEAT, cycle=$_cyc)"
+    if [ "$SMART_FROM_MAX_HEAT" = "1" ]; then
+        # Cancel Front Windshield Defrost -> Face+Feet airflow (0x049F d3 = 0x2F = 47)
+        tx_mcan11 4 159 255 255 255 47 255 255 255 255 || true
+        sleep_pulse
+        tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+        sleep_pulse
+        # Lower Driver & Passenger target setpoint from HI/27 C (0x1a) to neutral 20.0 C (raw 12)
+        tx_mcan11 4 160 12 255 255 255 255 255 12 255 || true
+        sleep_pulse
+        tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
+        sleep_pulse
+        # Turn Rear Window Defogger OFF (0x04A1 d1 = 0x3F = 63)
+        tx_mcan11 4 161 255 63 255 255 255 255 255 255 || true
+        sleep_pulse
+        tx_mcan11 4 161 255 255 255 255 255 255 255 255 || true
+        sleep_pulse
+        # Toggle Heated Steering Wheel OFF on Cycle 1 if RemoteServiceSendHeating[1] enabled it
+        if [ "$_cyc" = "1" ]; then
+            case "$MAX_HEAT_H:$STRG_WHL_ON" in
+                3:*|4:*|*:1)
+                    log_rc "WHEEL: Smart Vent-Only cancelling Max Heating steering wheel heater (0x04CA)"
+                    wheel_pulse
+                    STRG_WHL_ON=0
+                    ;;
+            esac
+        fi
+    fi
     # 1. Manual blower step (exits AUTO while keeping blower running)
     tx_mcan11 4 159 255 "$_d1" 255 255 255 255 255 255 || true
     sleep_pulse
@@ -733,6 +771,9 @@ WANT_WHEEL=0
 WHEEL_SESSION=0
 HVAC_OVERRIDE_WANT="none" # none | vent_only | recirc_only
 HVAC_OVERRIDE_APPLIED=0
+SMART_FROM_MAX_HEAT=0
+MAX_HEAT_H=0
+STRG_WHL_ON=0
 SESSION_START_TS=0
 LAST_BLOWER_STEP=0
 EXT_REM=0
@@ -906,6 +947,9 @@ process_line() {
             WHEEL_SESSION=0
             HVAC_OVERRIDE_WANT="none"
             HVAC_OVERRIDE_APPLIED=0
+            SMART_FROM_MAX_HEAT=0
+            MAX_HEAT_H=0
+            STRG_WHL_ON=0
             LAST_BLOWER_STEP=0
             EXT_REM=$(derived_extend_cycles)
             EXT_NUM=0
@@ -951,14 +995,33 @@ process_line() {
                 _is_heat_req=1
             fi
 
+            _need_temp=0
+            if [ "$RC_SEATS_HEAT" = "auto" ] || [ "$RC_SEATS_VENT" = "auto" ] || \
+               { [ "$RC_VENT_ONLY" = "smart" ] && [ "$_is_heat_req" = "1" ]; }; then
+                _need_temp=1
+                load_autoheat_thresholds
+                probe_outside_temp_x10
+            fi
+
             # 1. Decide HVAC override (Vent-Only vs Recirculation override)
             HVAC_OVERRIDE_WANT="none"
+            SMART_FROM_MAX_HEAT=0
+            MAX_HEAT_H="${h:-0}"
             if [ "$RC_VENT_ONLY" = "always" ] && [ "${df:-0}" = "0" ]; then
                 HVAC_OVERRIDE_WANT="vent_only"
-            elif [ "$RC_VENT_ONLY" = "smart" ] && [ "$_is_heat_req" = "0" ] && [ "$tv_num" -gt 6 ]; then
-                # Normal non-heating Bluelink start (> 17.0 C / LO) -> Vent-Only;
-                # Bluelink "Max Cooling" (tempvalue=06 = 17.0 C / LO) keeps full A/C!
-                HVAC_OVERRIDE_WANT="vent_only"
+            elif [ "$RC_VENT_ONLY" = "smart" ]; then
+                # Smart Vent-Only (#24):
+                #   - Normal Bluelink starts (_is_heat_req=0, tv_num > 6) => normal A/C cooling / heating (no change)
+                #   - Max Cooling over Bluelink (tv_num <= 6, LO / 17.0 C) => max cooling (no change)
+                #   - Max Heating over Bluelink (_is_heat_req=1) => Vent-Only if outside temp >= Seat Cool Low (AH_VT1),
+                #     else Max Heating (no change)
+                if [ "$_is_heat_req" = "1" ] && [ "$HAS_TEMP" = "1" ] && [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
+                    HVAC_OVERRIDE_WANT="vent_only"
+                    SMART_FROM_MAX_HEAT=1
+                    [ "$NO_TX" = "0" ] && log_rc "HVAC: Smart Vent-Only triggered on Max Heating (temp_x10=$TEMP_X10 >= $((AH_VT1 * 10)))"
+                elif [ "$RC_RECIRC" != "stock" ]; then
+                    HVAC_OVERRIDE_WANT="recirc_only"
+                fi
             elif [ "$RC_RECIRC" != "stock" ]; then
                 HVAC_OVERRIDE_WANT="recirc_only"
             fi
@@ -969,8 +1032,6 @@ process_line() {
             if [ "${sd:-0}${sa:-0}${sl:-0}${sr:-0}" != "0000" ]; then
                 [ "$NO_TX" = "0" ] && log_rc "SEATS: Bluelink requested seats ($sd $sa $sl $sr) - leaving to car"
             elif [ "$RC_SEATS_HEAT" = "auto" ] || [ "$RC_SEATS_VENT" = "auto" ]; then
-                load_autoheat_thresholds
-                probe_outside_temp_x10
                 if [ "$HAS_TEMP" = "1" ]; then
                     if [ "$TEMP_X10" -lt $((AH_DRV_T3 * 10)) ]; then drv_nib=8
                     elif [ "$TEMP_X10" -lt $((AH_DRV_T2 * 10)) ]; then drv_nib=7
@@ -991,12 +1052,24 @@ process_line() {
                        { [ "$drv_nib" != "15" ] || [ "$pas_nib" != "15" ]; }; then
                         SEAT_TARGET="raw:$(( drv_nib * 16 + pas_nib ))"
                         [ "$NO_TX" = "0" ] && log_rc "SEATS: auto heat (temp_x10=$TEMP_X10 drv=$drv_nib pas=$pas_nib) -> arming $SEAT_TARGET"
-                    elif [ "$RC_SEATS_VENT" = "auto" ] && [ "$_is_heat_req" = "0" ] && [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
+                    elif [ "$RC_SEATS_VENT" = "auto" ] && \
+                         { [ "$_is_heat_req" = "0" ] || [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; } && \
+                         [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
                         if [ "$TEMP_X10" -ge $((AH_VT3 * 10)) ]; then SEAT_TARGET="5"
                         elif [ "$TEMP_X10" -ge $((AH_VT2 * 10)) ]; then SEAT_TARGET="4"
                         else SEAT_TARGET="3"; fi
                         [ "$NO_TX" = "0" ] && log_rc "SEATS: auto vent (temp_x10=$TEMP_X10) -> arming front seat ventilation level $SEAT_TARGET"
-                    elif [ "$_is_heat_req" = "1" ] && [ "$HVAC_OVERRIDE_WANT" != "vent_only" ]; then
+                    elif [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+                        case "$RC_SEATS_VENT" in
+                            3|4|5)
+                                SEAT_TARGET="$RC_SEATS_VENT"
+                                [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate -> arming front seat ventilation level $SEAT_TARGET"
+                                ;;
+                            *)
+                                [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
+                                ;;
+                        esac
+                    elif [ "$_is_heat_req" = "1" ]; then
                         case "$RC_SEATS_HEAT" in
                             6|7|8)
                                 SEAT_TARGET="$RC_SEATS_HEAT"
@@ -1085,7 +1158,10 @@ process_line() {
             elif [ "$ST_MEM" = "want" ]; then
                 if [ "$NO_TX" = "0" ]; then
                     if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-                        apply_vent_only_hvac
+                        # Wait 2s after DoorState[0] when overriding Max Heating so TmsRemoteApp's
+                        # RemoteServiceSendHeating[1] (0x04A2 d2=0x5f) finishes before we cancel defog/wheel
+                        [ "$SMART_FROM_MAX_HEAT" = "1" ] && sleep_s 2
+                        apply_vent_only_hvac 1
                         HVAC_OVERRIDE_APPLIED=1
                     elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
                         apply_recirc_override
@@ -1119,6 +1195,8 @@ process_line() {
             _ac=$(extract_field ACC "$l")
             _ig=$(extract_field IGN "$l")
             _er=$(extract_field EngRun "$l")
+            _sw=$(extract_field strg_whlheat "$l")
+            [ -n "$_sw" ] && { [ "$_sw" != "0" ] && STRG_WHL_ON=1 || STRG_WHL_ON=0; }
             if [ "${_op:-0000}" != "0000" ] || [ "${_tr:-0}" != "0" ] || [ "${_hd:-0}" != "0" ]; then
                 DOOR_OPEN=1
             else
@@ -1325,7 +1403,7 @@ extend_launch() {
     ccan_tx $EXT_HOLD_FRAME
 
     if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-        apply_vent_only_hvac
+        apply_vent_only_hvac 2
     elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
         apply_recirc_override
     fi

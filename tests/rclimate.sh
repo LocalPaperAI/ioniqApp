@@ -45,20 +45,42 @@ case "$J" in
     *) fail "unexpected rclimate json: $J" ;;
 esac
 
-# 2. Simulate normal summer Bluelink start (tempvalue=10 = 22.0 C, heating1=0, defrost=0) in Smart Vent-Only
+# 2. Simulate normal Bluelink start (tempvalue=10 = 22.0 C, heating1=0, defrost=0) in Smart Vent-Only -> keeps normal A/C cooling/heating!
 cat > "$FEED" <<'EOF'
 [RSC] Remote Start URI[/evc/startFATC]
 [RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[0], tempvalue[10], heating1[0], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
 [Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 10 00 41 00 00 03 04 00
 [Climate]DoorState[0]
 EOF
-/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
-grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not trigger on mild start"
+IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+if grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log"; then
+    fail "Smart Vent-Only erroneously disabled A/C on normal Bluelink start"
+fi
+grep -q 'HVAC: applying air-intake override (Fresh Air)' "$BASE/logs/remote-climate.log" || fail "missing Fresh Air override on normal start"
+grep -q 'TX \[4 162 8\] 255 255 255 255 68 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Vent Med (68) on normal warm start"
+
+# 2b. Simulate Bluelink Max Heating (tempvalue=1a, defrost=1, heating1=4) in Smart Vent-Only when WARM (27.0 C >= 22 C) -> converts to Vent-Only!
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 1500 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[1], tempvalue[1a], heating1[4], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 10 1a 00 00 00 03 10 00
+[Climate]DoorState[0]
+EOF
+IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'HVAC: Smart Vent-Only triggered on Max Heating' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not trigger on warm Max Heating"
+grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not apply Vent-Only HVAC on warm Max Heating"
+grep -q 'TX \[4 159 8\] 255 255 255 47 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Defrost cancel -> Face+Feet (47)"
+grep -q 'TX \[4 160 8\] 12 255 255 255 255 255 12 255' "$BASE/logs/remote-climate.log" || fail "missing neutral 20.0 C setpoint override (12)"
+grep -q 'TX \[4 161 8\] 255 63 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Rear Defogger OFF (0x04A1 d1=63)"
+grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 127 255' "$BASE/logs/remote-climate.log" || fail "missing Steering Wheel Heater cancel press (127)"
 grep -q 'TX \[4 159 8\] 255 95 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing blower step 4 (95)"
 grep -q 'TX \[4 159 8\] 255 255 255 255 255 63 255 255' "$BASE/logs/remote-climate.log" || fail "missing A/C OFF (63)"
 grep -q 'TX \[4 160 8\] 255 255 247 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing PTC HEAT OFF (247)"
 grep -q 'TX \[4 159 8\] 255 255 255 255 243 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Fresh Air (243)"
-grep -q 'TX \[4 162 8\] 255 255 255 255 68 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Vent Med (68)"
+grep -q 'TX \[4 162 8\] 255 255 255 255 68 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Vent Med (68) on warm Max Heating -> Vent-Only"
 
 # 3. Simulate Bluelink Max Cooling (tempvalue=06 = LO) in Smart Vent-Only -> keeps A/C, applies Fresh Air + Seat Vent
 : > "$BASE/logs/remote-climate.log"
@@ -70,14 +92,14 @@ cat > "$FEED" <<'EOF'
 [Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 06 00 41 00 00 03 04 00
 [Climate]DoorState[0]
 EOF
-/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 if grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log"; then
     fail "Smart Vent-Only erroneously disabled A/C during Max Cooling (LO)"
 fi
 grep -q 'HVAC: applying air-intake override (Fresh Air)' "$BASE/logs/remote-climate.log" || fail "missing Fresh Air override on Max Cooling"
 grep -q 'TX \[4 162 8\] 255 255 255 255 68 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Vent Med on Max Cooling"
 
-# 4. Simulate Bluelink Max Heating (tempvalue=1a, defrost=1, heating1=4) -> no Vent-Only, Seat Heat Med (119 = 0x77)
+# 4. Simulate Bluelink Max Heating (tempvalue=1a, defrost=1, heating1=4) when COLD (8.0 C < 22 C) -> keeps Max Heating + Seat Heat Med (119 = 0x77)
 : > "$BASE/logs/remote-climate.log"
 rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
 echo 3000 > "$IONIQAPP_NOW_FILE"
@@ -87,11 +109,26 @@ cat > "$FEED" <<'EOF'
 [Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 1a 00 45 00 10 03 04 00
 [Climate]DoorState[0]
 EOF
-/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+IONIQAPP_SIM_TEMP_C=8.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 if grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log"; then
-    fail "Vent-Only erroneously ran on Max Heating"
+    fail "Vent-Only erroneously ran on cold Max Heating"
 fi
-grep -q 'TX \[4 162 8\] 255 255 255 255 119 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Heat Med (119) on Max Heating"
+grep -q 'TX \[4 162 8\] 255 255 255 255 119 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Seat Heat Med (119) on cold Max Heating"
+
+# 4b. Simulate Always Vent-Only (vent_only=always) on normal Bluelink start -> applies Vent-Only
+/bin/sh "$BASE/bin/ioniq-rclimate.sh" set vent_only=always >/dev/null
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 3500 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[0], tempvalue[10], heating1[0], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 10 00 41 00 00 03 04 00
+[Climate]DoorState[0]
+EOF
+/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "Always Vent-Only did not trigger on normal start"
+/bin/sh "$BASE/bin/ioniq-rclimate.sh" set vent_only=smart >/dev/null
 
 # 5. Simulate Bluelink Stop -> neutral 0x22 -> 0xFF seat off frame
 cat > "$FEED" <<'EOF'

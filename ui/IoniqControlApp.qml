@@ -1250,8 +1250,8 @@ Rectangle {
         var sentGen = ahThreshEditGen;
         var extra = "drv_t1=" + ahDrvT1 + ",drv_t2=" + ahDrvT2 + ",drv_t3=" + ahDrvT3
                   + ",pas_t1=" + ahPasT1 + ",pas_t2=" + ahPasT2 + ",pas_t3=" + ahPasT3
-                  + ",rl_t1=" + ahRlT1 + ",rl_t2=" + ahRlT3 + ",rl_t3=" + ahRlT3
-                  + ",rr_t1=" + ahRrT1 + ",rr_t2=" + ahRrT3 + ",rr_t3=" + ahRrT3
+                  + ",rl_t1=" + ahRlT1 + ",rl_t2=" + ahRlT2 + ",rl_t3=" + ahRlT3
+                  + ",rr_t1=" + ahRrT1 + ",rr_t2=" + ahRrT2 + ",rr_t3=" + ahRrT3
                   + ",t_wheel=" + ahTWheel
                   + ",vent_t1=" + ahVentT1 + ",vent_t2=" + ahVentT2 + ",vent_t3=" + ahVentT3;
         ahThreshSaving = true;
@@ -1496,7 +1496,7 @@ Rectangle {
                 summary: tr("Lets Bluelink flush trapped hot cabin air using fresh outside air without running the A/C compressor or PTC cabin heater."),
                 options: [
                     { name: tr("Off"), desc: tr("Standard Bluelink behavior — uses A/C cooling and PTC heating normally on every remote start.") },
-                    { name: tr("Smart"), desc: tr("Runs fresh-air blower only — A/C compressor and PTC heater OFF — whenever you start normal Bluelink climate (17.5–27 °C without Heat/Defrost). Tapping Max Cooling (LO / 17.0 °C) in Bluelink still uses full A/C cooling, and Max Heating / Defrost still uses full cabin heat.") },
+                    { name: tr("Smart"), desc: tr("Normal Bluelink climate starts run normal A/C cooling or heating unchanged, and Max Cooling keeps full A/C cooling. Tapping Max Heating in Bluelink runs fresh-air Vent-Only (A/C, heater, defrost & wheel heat OFF) when outside temperature is at or above your Seat Cool Low °C threshold, or normal Max Heating when colder.") },
                     { name: tr("Always"), desc: tr("Forces fresh-air fan ventilation (A/C & heater OFF) on every Bluelink start, except when Front Defrost is requested for windshield safety.") }
                 ],
                 note: ""
@@ -4290,7 +4290,7 @@ Rectangle {
                                     text: rcVentOnly === "always"
                                           ? tr("Always — fresh-air fan only on every start (A/C & heater off unless Defrost)")
                                           : (rcVentOnly === "smart"
-                                             ? tr("Smart — fan-only on normal starts; keeps A/C on LO (17°C) & heat on Heat/Defrost")
+                                             ? tr("Smart — Max Heating runs Vent-Only when warm (≥ Seat Cool °C); Normal & Max Cool unchanged")
                                              : tr("Off — standard Bluelink A/C cooling and cabin heating"))
                                     color: rcVentOnly !== "off" ? cAccent : cTextSub
                                     font.family: "HKMC_FONT_R"

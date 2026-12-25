@@ -4,6 +4,27 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.19] — 2026-12-26 — Corrected `Smart` Summer Vent-Only Trigger (`#24`), CarPlay Square Corners Handshake Fix (`addioCable#74`), and Rear Seat `Med °C` Threshold Fix
+
+- **Fixes `Smart` mode in Summer Vent-Only Climatization to repurpose Bluelink "Max Heating" only in warm weather (`#24`, clarified by `@MMMZZZZ`):**
+  - **Normal Bluelink Climate starts** → run normal A/C cooling or heating completely unchanged.
+  - **Max Cooling over Bluelink (`LO`)** → runs full Max Cooling unchanged.
+  - **Max Heating over Bluelink** → runs **Vent-Only** (fresh-air cabin blower with A/C compressor, PTC heater, front defrost, rear defogger, and heated steering wheel all turned OFF, plus optional Front Seat Ventilation) whenever outside temperature is **at or above your `Seat Cool → Low (≥ °C)` threshold** (under **Climate → Ignition & °C**), and runs normal **Max Heating** whenever outside temperature is colder!
+- **Fixes CarPlay Square Corners handshake compatibility (`addioCable#74`):**
+  - Selecting **Square Corners** in **IONIQ Control** now writes `masks=1` + `viewarea=1` without `feature=1` (avoiding the unsupported AirPlay `cornerMasks` PNG upload negotiation on stock Gen5W_L `libAirPlay.so` `320.17.6`) and clears any stale CarPlay Ultra backoff marker.
+- **Fixes Rear Left / Rear Right `Med °C` threshold saving (`Ignition & °C`):**
+  - Fixes a typo where adjusting per-seat `Rear L` or `Rear R` thresholds saved `High °C` into `Med °C`.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-rclimate.sh`, `tests/rclimate.sh`: In `vent_only=smart`, normal starts (`_is_heat_req=0, tv_num > 6`) and Max Cooling (`tv_num <= 6`) no longer trigger `vent_only`; instead, Max Heating (`_is_heat_req=1`) probes live outside temperature via `ioniq-autoheat.sh probe` (`0x31C` / `0x226`) and triggers `vent_only` (`SMART_FROM_MAX_HEAT=1`) when `TEMP_X10 >= AH_VT1 * 10`. After a 2 s settle post-`DoorState[0]` (allowing `TmsRemoteApp::RemoteServiceSendHeating(1)` `0x04A2 d2=0x5f` to finish), `apply_vent_only_hvac` cancels Front Defrost (`0x049F d3=0x2F`), lowers Driver/Passenger setpoints to neutral `20.0 °C` (`0x04A0 d0=12, d6=12`), turns Rear Defogger OFF (`0x04A1 d1=0x3F`, whitelisted strictly with `d0=d2..d7=0xFF`), toggles Heated Steering Wheel OFF (`0x04CA d6=127 -> 63` on Cycle 1 when `heating1` is `3|4` or `strg_whlheat=1`), sets manual blower + A/C OFF + PTC Heat OFF + Fresh Air, and arms Front Seat Ventilation (`seats_vent=auto` or `3..5`).
+- `backend/ioniqapp-ctl.sh`: `cmd_carplay_corners` `square)` writes `masks=1\nviewarea=1\n` and removes `/run/iap2bt/cpaac.ultra.backoff`.
+- `ui/IoniqControlApp.qml`, `ui/lang_{de,fr,it,sv,tr}.js`: Updates `Smart` subtitle and `getHelpSpec("rc_vent_only")` across all 6 languages and fixes `rl_t2` / `rr_t2` payload serialization in `flushAhThresholds()`.
+</details>
+
+---
+
 ## [v2.8.18] — 2026-12-26 — 24-Hour Instant Bluelink Climatization Timer (`#24`), Unified Temperature-Based Seat Heating & Cooling (`#24`), and App-Wide Tap-Any-Line Option Guide (`#24`)
 
 - **24-hour Bluelink Climatization Time (`15 min – 24 h`) with smart steps, wrap-around & instant `0 ms` buttons (`#24`, feedback by `@MMMZZZZ`):**
