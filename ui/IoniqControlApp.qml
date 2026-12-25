@@ -117,6 +117,7 @@ Rectangle {
     property string ahPas: "off"
     property string ahRl: "off"
     property string ahRr: "off"
+    property string ahDriverOnly: "off"
     property int ahTLvl1: 10
     property int ahTLvl2: 5
     property int ahTLvl3: 0
@@ -432,6 +433,7 @@ Rectangle {
                 ahPas = d.autoheat.pas || "off";
                 ahRl = d.autoheat.rl || "off";
                 ahRr = d.autoheat.rr || "off";
+                ahDriverOnly = d.autoheat.driver_only || "off";
                 if (typeof d.autoheat.t_lvl1 === "number") ahTLvl1 = d.autoheat.t_lvl1;
                 if (typeof d.autoheat.t_lvl2 === "number") ahTLvl2 = d.autoheat.t_lvl2;
                 if (typeof d.autoheat.t_lvl3 === "number") ahTLvl3 = d.autoheat.t_lvl3;
@@ -523,6 +525,33 @@ Rectangle {
                 sysLcdType = d.system.lcd_type || "";
             }
         }, "status", 12000);
+    }
+
+    function sendCanMarker(labelText) {
+        if (isDestroyed) return;
+        showToast(tr("Stamping marker..."), false);
+        var xhr = new XMLHttpRequest();
+        var done = false;
+        xhr.open("POST", apiBase + "/api/canlog/mark");
+        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        xhr.onreadystatechange = function() {
+            if (isDestroyed || done || xhr.readyState !== XMLHttpRequest.DONE) return;
+            done = true;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                try {
+                    var d = JSON.parse(xhr.responseText);
+                    if (d && d.ok) {
+                        showToast(d.message || ("MARK: " + labelText), false);
+                        refreshCanPreview();
+                        return;
+                    }
+                    showToast((d && d.message) ? d.message : tr("Operation failed"), true);
+                    return;
+                } catch (e) {}
+            }
+            showToast(tr("Backend unreachable (HTTP %1)", xhr.status), true);
+        };
+        xhr.send("extra=" + encodeURIComponent(labelText || "marker"));
     }
 
     function runAction(label, path, body, afterCb, customSuccessMsg) {
@@ -847,6 +876,8 @@ Rectangle {
         if (ahPas !== "off") n++;
         if (ahRl !== "off") n++;
         if (ahRr !== "off") n++;
+        if (n === 0 && ahDriverOnly !== "off") return tr("Driver Only");
+        if (ahDriverOnly !== "off") n++;
         return "< " + ahTLvl1 + "°C (" + n + ")";
     }
 
@@ -2635,7 +2666,9 @@ Rectangle {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - ahTitleText.width - 14
                                 text: ahEnabled
-                                      ? tr("Active below %1°C (last: %2)", ahTLvl1, ahLastEvent)
+                                      ? ((ahDrv === "off" && ahWheel === "off" && ahPas === "off" && ahRl === "off" && ahRr === "off" && ahDriverOnly !== "off")
+                                         ? tr("Solo climate active (last: %1)", ahLastEvent)
+                                         : tr("Active below %1°C (last: %2)", ahTLvl1, ahLastEvent))
                                       : tr("Off — auto-heats seats & wheel on cold startup")
                                 color: ahEnabled ? cAccent : cTextSub
                                 font.family: "HKMC_FONT_R"
@@ -2747,11 +2780,12 @@ Rectangle {
 
                             Repeater {
                                 model: [
-                                    { key: "drv",   title: tr("Driver"),    cur: appRoot.ahDrv,   two: true },
-                                    { key: "wheel", title: tr("Wheel"),     cur: appRoot.ahWheel, two: true },
-                                    { key: "pas",   title: tr("Passenger"), cur: appRoot.ahPas,   two: false },
-                                    { key: "rl",    title: tr("Rear L"),    cur: appRoot.ahRl,    two: false },
-                                    { key: "rr",    title: tr("Rear R"),    cur: appRoot.ahRr,    two: false }
+                                    { key: "drv",         title: tr("Driver"),      cur: appRoot.ahDrv,        kind: "two" },
+                                    { key: "wheel",       title: tr("Wheel"),       cur: appRoot.ahWheel,      kind: "two" },
+                                    { key: "pas",         title: tr("Passenger"),   cur: appRoot.ahPas,        kind: "three" },
+                                    { key: "rl",          title: tr("Rear L"),      cur: appRoot.ahRl,         kind: "three" },
+                                    { key: "rr",          title: tr("Rear R"),      cur: appRoot.ahRr,         kind: "three" },
+                                    { key: "driver_only", title: tr("Driver Only"), cur: appRoot.ahDriverOnly, kind: "solo" }
                                 ]
                                 delegate: Rectangle {
                                     id: zoneCard
@@ -2780,16 +2814,21 @@ Rectangle {
                                         spacing: 5
 
                                         Repeater {
-                                            model: zoneCard.zItem.two
+                                            model: zoneCard.zItem.kind === "two"
                                                    ? [
                                                          { v: "off",  lbl: tr("Off"),  w: 84 },
                                                          { v: "auto", lbl: tr("Auto"), w: 96 }
                                                      ]
-                                                   : [
-                                                         { v: "off",    lbl: tr("Off"),    w: 72 },
-                                                         { v: "door",   lbl: tr("Door"),   w: 86 },
-                                                         { v: "always", lbl: tr("Always"), w: 96 }
-                                                     ]
+                                                   : (zoneCard.zItem.kind === "solo"
+                                                      ? [
+                                                            { v: "off",  lbl: tr("Off"),  w: 84 },
+                                                            { v: "solo", lbl: tr("Solo"), w: 96 }
+                                                        ]
+                                                      : [
+                                                            { v: "off",    lbl: tr("Off"),    w: 72 },
+                                                            { v: "door",   lbl: tr("Door"),   w: 86 },
+                                                            { v: "always", lbl: tr("Always"), w: 96 }
+                                                        ])
                                             delegate: Rectangle {
                                                 width: modelData.w; height: 40; radius: 8
                                                 property bool zSel: zoneCard.zItem.cur === modelData.v
@@ -4709,11 +4748,7 @@ Rectangle {
                                             enabled: canLogRunning
                                             onClicked: {
                                                 playBeep();
-                                                runAction(
-                                                    tr("Stamping marker..."),
-                                                    "/api/canlog/mark", "extra=" + encodeURIComponent(modelData),
-                                                    function() { refreshCanPreview(); }
-                                                );
+                                                sendCanMarker(modelData);
                                             }
                                         }
                                     }
@@ -5608,12 +5643,7 @@ Rectangle {
                     connectToNetwork(pendingSsid, value, false);
                 } else if (kbFlow === "can_marker") {
                     kbVisible = false;
-                    runAction(
-                        tr("Stamping marker..."),
-                        "/api/canlog/mark",
-                        "extra=" + encodeURIComponent(value),
-                        function() { refreshCanPreview(); }
-                    );
+                    sendCanMarker(value);
                 }
             }
         }

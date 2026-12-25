@@ -222,8 +222,11 @@ case "${1:-state}" in
         [ -n "$_txt" ] || _txt="marker"
         CAP=$(cat "$CUR" 2>/dev/null || echo "")
         if [ -n "$CAP" ] && [ -f "$CAP" ]; then
+            acquire_pass_lock || true
             printf '%s  MARK %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo 00:00:00)" "$_txt" >> "$CAP"
+            sync 2>/dev/null || true
             write_view "ON (marked)"
+            release_pass_lock
         fi
         echo "marked:$_txt"
         ;;

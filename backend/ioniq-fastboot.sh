@@ -35,8 +35,8 @@ PIDF="$RUNDIR/fastboot.pid"
 STAT_PIDF="$RUNDIR/bootstat.pid"
 
 HOME_APP=AppHomeScreen
-HOMEPRIO=-10
-LOWPRIO=5
+HOMEPRIO=-5
+LOWPRIO=3
 TRANS="ApplicationManager weston AppStandbyClock"
 LATER="AppSetup:60 TmsGuiApp:200 TmsFgApp:212 AppVH:40 TmsVcrmApp:209 BluetoothHMI:121"
 
@@ -84,6 +84,7 @@ restore_later_prios() {
     for _a in $LATER; do
         for _p in $(pidof "${_a%%:*}" 2>/dev/null); do
             setprio "$_p" "$LOWPRIO" 0
+            setprio "$_p" 5 0
             setprio "$_p" 18 0
         done
     done
@@ -95,7 +96,9 @@ restore_all_prios() {
     for _c in $_names; do
         for _p in $(pidof "$_c" 2>/dev/null); do
             setprio "$_p" "$HOMEPRIO" 0
+            setprio "$_p" -10 0
             setprio "$_p" "$LOWPRIO" 0
+            setprio "$_p" 5 0
             setprio "$_p" 18 0
         done
     done
@@ -138,6 +141,31 @@ unmount_navi_binds() {
     rm -f "$HELD" 2>/dev/null || true
 }
 
+# True while AppProjection is inside its critical 13 s AppLauncher startup window
+# (appLoadTimeoutSlot = 10.0 s) or an active Wireless Android Auto handover is in flight,
+# so launching the 144 MB AppNavi binary never starves AppProjection past SIGTERM.
+proj_starting_window() {
+    [ -f /run/iap2bt/aa.handover ] && return 0
+    _pp=$(pidof AppProjection 2>/dev/null || echo "")
+    [ -n "$_pp" ] || return 1
+    _sfiles=""
+    for _one in $_pp; do
+        [ -r "/proc/$_one/stat" ] && _sfiles="$_sfiles /proc/$_one/stat"
+    done
+    [ -n "$_sfiles" ] || return 1
+    awk '
+        NR == FNR { up = $1 * 100; next }
+        {
+            i = index($0, ") ")
+            if (i > 0) {
+                n = split(substr($0, i + 2), a, " ")
+                if (n >= 20 && (up - a[20]) < 1300) found = 1
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    ' /proc/uptime $_sfiles 2>/dev/null
+}
+
 release_navi_and_launch() {
     restore_all_prios
     unmount_navi_binds
@@ -151,6 +179,12 @@ release_navi_and_launch() {
         return 0
     fi
     [ -f "$NAVI_BIN" ] || return 0
+    _pw=0
+    while [ "$_pw" -lt 24 ] && proj_starting_window; do
+        [ "$_pw" = "0" ] && log_fb "AppProjection is inside 13s startup/handover window -> deferring AppNavi launch"
+        sleep 0.5 2>/dev/null || sleep 1
+        _pw=$((_pw + 1))
+    done
     _try=0
     while [ "$_try" -lt 6 ]; do
         _try=$((_try + 1))
@@ -305,7 +339,7 @@ run_late() {
             fi
         fi
 
-        if [ "$_told_navi" = "0" ] && [ "$_now" -lt 28 ]; then
+        if [ "$_told_navi" = "0" ] && [ "$_now" -lt 22 ]; then
             for _entry in $LATER; do
                 _cname=${_entry%%:*}
                 for _lp in $(pidof "$_cname" 2>/dev/null); do
@@ -368,8 +402,8 @@ run_late() {
                 log_fb "3s elapsed since preloadcomplete -> releasing AppNavi"
                 break
             fi
-            if [ "$_now" -ge 45 ]; then
-                log_fb "45s uptime cap reached -> releasing AppNavi"
+            if [ "$_now" -ge 68 ]; then
+                log_fb "68s uptime cap reached -> releasing AppNavi"
                 break
             fi
         fi

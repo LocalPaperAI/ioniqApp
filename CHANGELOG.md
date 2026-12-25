@@ -4,6 +4,34 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.11] — 2026-12-25 — Auto-Heat Fix on IONIQ 5 / EV6, Solo-Driver `"Driver Only"` Climate, Battery Heater Power While Parked & Fast Boot Android Auto Fix
+
+- **Fixes Auto-Heat on Ignition (`"no outside temp"` / `"SHVU frame not present"`) on IONIQ 5, EV6 & 11-bit CAN cars** *(reported & captured on 2021 Hyundai IONIQ 5 `260128` by `@blfarkas` in `#20`)*:
+  - **Why Auto-Heat skipped on IONIQ 5:** On standard 11-bit CAN vehicles (such as 2021–2024 IONIQ 5 and Kia EV6), the head unit's internal CAN bridge tags incoming 11-bit frames with an extended-frame flag. Previously, Auto-Heat ignored 11-bit outside-temperature (`0x31C` / `0x226`), seat-heater (`0x496` / `0x475` / `0x438` / `0x453`), and steering-wheel (`0x418`) messages when that flag was set, and opened its CAN listener slightly after requesting initial status from the car.
+  - Auto-Heat now decodes both flagged and unflagged 11-bit and 29-bit CAN frames and opens its CAN listener *before* requesting initial climate, seat, and cluster status — so outside temperature, seat heaters, and steering wheel heating read reliably on the first try.
+- **New `"Driver Only"` Solo-Driver Climate mode (`Off` | `Solo`)** *(requested by `@blfarkas` in `#20`)*:
+  - **IONIQ Control → Vehicle & Controls → Auto-Heat on Ignition** now includes a **`Driver Only` (`Off` | `Solo`)** tile right alongside the seat and steering-wheel zones (works year-round for both winter heating and summer A/C):
+    - **Driving alone (`Solo`):** When cabin climate is **ON** and no passenger or rear door was opened for this trip, automatically enables the car's **Driver Only** airflow mode to save battery energy. (If cabin climate is **OFF**, it stays off.)
+    - **Driving with passengers:** If a passenger or rear door was opened before starting — or if a passenger hops in within **60 seconds** after ignition — automatically turns **Driver Only** back **OFF** so passengers get full cabin airflow.
+    - Translated across all 6 languages (**English**, **Deutsch**, **Français**, **Italiano**, **Svenska**, **Türkçe**).
+- **Shows HV Battery Heater power in `Power now` while parked** *(contributed by `@Kobe-Wulteputte` in PR `#22`, paired with `addioCable` PR `#59`)*:
+  - When paired with **`addioCable v1.2.37+`**, the Split-Screen EV Dashboard's **Power now** view now displays live HV battery heater draw while parked or pre-conditioning before driving, not only once underway.
+- **Fixes cold-boot Wireless Android Auto closing `"Starting"` back to the Home screen when Fast Boot is ON** *(reported & captured on 2021 Hyundai IONIQ 5 `260128` by `@blfarkas` in `addioCable#42`)*:
+  - Previously, Fast Boot's 45-second fallback timer could launch the heavy built-in Navigation engine (`AppNavi`) at the exact moment `AppProjection` was initializing Wireless Android Auto, causing the head unit's 10-second app-startup timer to restart `AppProjection` mid-connection. Fast Boot now restores the 68-second fallback cap, waits for `AppProjection` to finish its startup/handover window before launching `AppNavi`, and uses gentler early priority tuning.
+- **Instant CAN Logger `MARK` buttons:**
+  - Tapping **`MARK`** buttons in **Tools & Logs → CAN Logger** now stamps markers immediately over a dedicated non-blocking request (even while a background status refresh is running) with atomic file locking.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-evpanel.sh`, `ui/IoniqSplitPanel.qml` (PR `#22` by `@Kobe-Wulteputte`): Reads `htw` fallback from `/run/iap2bt/ev-heater-w` in `bridge_vals()` so battery heater watts from `can1` are shown in **Power now** while parked.
+- `backend/ioniq-autoheat.c`, `backend/ioniq-autoheat.sh`, `ui/IoniqControlApp.qml`, `ui/lang_*.js`: Masks `raw_id & 0x1FFFFFFFu` in `parse_can_frame()` without gating 11-bit IDs (`<= 0x7FF`) on `!is_eff` (fixing Gen5W_L MICOM SPI `can0` frames tagged with `CAN_EFF_FLAG`), decodes `3DHigh` `0x380`/`0x382`/`0x383`/`0x384` (and `0x0E038001..0x0E038401`) for `hvac_active` and `driver_only_on` (`0x384` `d[4]` bits `5:4`), binds `PF_CAN` (`SO_RCVBUF = 256 KB`) *before* calling `SetDATCInitialRequest` + `SetUSMInitialRequest` + `SetClusterInitialRequest` (with a mid-window re-prime at `750 ms` if needed), and adds `driver_only=off|solo` using `AppHomeScreen`'s firmware-verified `0x041D` (`HU_DATC_PE_02`) `SetCANMicomRecv` pulse (`d[4] = 0xFD` ON / `0xFC` OFF, followed 150 ms later by neutral `0xFF`, plus 60 s post-ignition passenger-door restore and expanded `--selftest`).
+- `backend/ioniq-fastboot.sh`: Restores fallback `AppNavi` uptime cap from `45 s` to `68 s`, softens `HOMEPRIO=-5` / `LOWPRIO=3` (`< 22 s`), and adds `proj_starting_window()` (`/proc/<pid>/stat` starttime vs `/proc/uptime` `< 13 s` or `/run/iap2bt/aa.handover`) in `release_navi_and_launch()` so `AppNavi` never launches during `AppProjection`'s 10 s `AppLauncher` `appLoadTimeoutSlot` deadline.
+- `backend/ioniq-canlog.sh`, `ui/IoniqControlApp.qml`: Guards `ioniq-canlog.sh mark` with `acquire_pass_lock` + `sync` and uses a dedicated non-blocking `sendCanMarker()` XHR in QML.
+</details>
+
+---
+
 ## [v2.8.10] — 2026-12-25 — Reliable CAN Capture & Bug-Report USB Export (No False `HTTP 0` or `0-Byte` Files)
 
 - **Fixes `Export CAN Captures & Logs to USB` showing a false `"Backend unreachable (HTTP 0)"` toast or leaving a `0-byte` `can-*.txt` file on USB** *(reported & captured on 2024 EU Hyundai Elantra `CN7_PE` `260820` by `@Adrixop95` in `addioCable#2`)*:

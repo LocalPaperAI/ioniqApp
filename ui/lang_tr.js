@@ -411,5 +411,8 @@ var strings = {
     "Always": "Hep",
     "Updating auto-heat settings...": "Otomatik ısıtma güncelleniyor...",
     "Testing ignition auto-heat...": "Otomatik ısıtma test ediliyor...",
-    "Ignition auto-heat": "Kontak ısıtması"
+    "Ignition auto-heat": "Kontak ısıtması",
+    "Driver Only": "Yalnız Sürücü",
+    "Solo": "Tek",
+    "Solo climate active (last: %1)": "Yalnız sürücü kliması etkin (son: %1)"
 };

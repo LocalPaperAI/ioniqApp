@@ -8,6 +8,7 @@
 #   pas=off|door|always      (Front Passenger seat: Off | Door opened | Always)
 #   rl=off|door|always       (Rear Left seat:       Off | Door opened | Always)
 #   rr=off|door|always       (Rear Right seat:      Off | Door opened | Always)
+#   driver_only=off|solo     (Driver Only HVAC:     Off | Solo when no passenger door opened)
 #   t_lvl1=10                (Heat Level 1 / Low  below this outside °C, -25..25)
 #   t_lvl2=5                 (Heat Level 2 / Med  below this outside °C, -25..25)
 #   t_lvl3=0                 (Heat Level 3 / High below this outside °C, -25..25)
@@ -68,6 +69,7 @@ AH_WHEEL="off"
 AH_PAS="off"
 AH_RL="off"
 AH_RR="off"
+AH_DO="off"
 AH_T1=10
 AH_T2=5
 AH_T3=0
@@ -100,8 +102,15 @@ norm_pas() {
     esac
 }
 
+norm_do() {
+    case "$(printf '%s' "${1:-off}" | tr 'A-Z' 'a-z')" in
+        solo|auto|door|on|1) echo "solo" ;;
+        *)                   echo "off" ;;
+    esac
+}
+
 load_conf() {
-    AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"
+    AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"
     AH_T1=10; AH_T2=5; AH_T3=0; AH_TW=10
     [ -f "$CONF" ] || return 0
     while IFS='=' read -r _k _v; do
@@ -109,15 +118,16 @@ load_conf() {
         _v=$(printf '%s' "${_v:-}" | tr -d ' \t\r')
         case "$_k" in
             ''|'#'*) ;;
-            drv)     AH_DRV=$(norm_drv "$_v") ;;
-            wheel)   AH_WHEEL=$(norm_drv "$_v") ;;
-            pas)     AH_PAS=$(norm_pas "$_v") ;;
-            rl)      AH_RL=$(norm_pas "$_v") ;;
-            rr)      AH_RR=$(norm_pas "$_v") ;;
-            t_lvl1)  AH_T1=$(clamp_int "$_v" 10) ;;
-            t_lvl2)  AH_T2=$(clamp_int "$_v" 5) ;;
-            t_lvl3)  AH_T3=$(clamp_int "$_v" 0) ;;
-            t_wheel) AH_TW=$(clamp_int "$_v" 10) ;;
+            drv)         AH_DRV=$(norm_drv "$_v") ;;
+            wheel)       AH_WHEEL=$(norm_drv "$_v") ;;
+            pas)         AH_PAS=$(norm_pas "$_v") ;;
+            rl)          AH_RL=$(norm_pas "$_v") ;;
+            rr)          AH_RR=$(norm_pas "$_v") ;;
+            driver_only) AH_DO=$(norm_do "$_v") ;;
+            t_lvl1)      AH_T1=$(clamp_int "$_v" 10) ;;
+            t_lvl2)      AH_T2=$(clamp_int "$_v" 5) ;;
+            t_lvl3)      AH_T3=$(clamp_int "$_v" 0) ;;
+            t_wheel)     AH_TW=$(clamp_int "$_v" 10) ;;
         esac
     done < "$CONF"
     [ "$AH_T2" -gt "$AH_T1" ] && AH_T2=$AH_T1
@@ -134,6 +144,7 @@ wheel=$AH_WHEEL
 pas=$AH_PAS
 rl=$AH_RL
 rr=$AH_RR
+driver_only=$AH_DO
 t_lvl1=$AH_T1
 t_lvl2=$AH_T2
 t_lvl3=$AH_T3
@@ -148,7 +159,8 @@ EOF
 
 any_enabled() {
     [ "$AH_DRV" != "off" ] || [ "$AH_WHEEL" != "off" ] || \
-    [ "$AH_PAS" != "off" ] || [ "$AH_RL" != "off" ] || [ "$AH_RR" != "off" ]
+    [ "$AH_PAS" != "off" ] || [ "$AH_RL" != "off" ] || [ "$AH_RR" != "off" ] || \
+    [ "$AH_DO" != "off" ]
 }
 
 is_running() {
@@ -237,7 +249,7 @@ apply_tokens() {
                     _pv=${_tok#preset?}
                     case "$(printf '%s' "$_pv" | tr 'A-Z' 'a-z')" in
                         off)
-                            AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"
+                            AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"
                             _changed=1 ;;
                         driver)
                             AH_DRV="auto"; AH_WHEEL="auto"; AH_PAS="off"; AH_RL="off"; AH_RR="off"
@@ -262,6 +274,8 @@ apply_tokens() {
                             case "$_v" in off|door|occ|always) AH_RL=$(norm_pas "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
                         rr)
                             case "$_v" in off|door|occ|always) AH_RR=$(norm_pas "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
+                        driver_only)
+                            case "$_v" in off|solo|auto|door|on|1) AH_DO=$(norm_do "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
                         t_lvl1)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
                             AH_T1=$(clamp_int "$_v" "$AH_T1")
@@ -304,16 +318,16 @@ apply_tokens() {
 case "${1:-get}" in
     get|state)
         load_conf
-        printf 'drv=%s\nwheel=%s\npas=%s\nrl=%s\nrr=%s\nt_lvl1=%d\nt_lvl2=%d\nt_lvl3=%d\nt_wheel=%d\n' \
-            "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_T1" "$AH_T2" "$AH_T3" "$AH_TW"
+        printf 'drv=%s\nwheel=%s\npas=%s\nrl=%s\nrr=%s\ndriver_only=%s\nt_lvl1=%d\nt_lvl2=%d\nt_lvl3=%d\nt_wheel=%d\n' \
+            "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" "$AH_T1" "$AH_T2" "$AH_T3" "$AH_TW"
         ;;
     json)
         load_conf
         _en=false; any_enabled && _en=true
         _w=false; is_running && _w=true
         _le=$(get_last_event)
-        printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"t_wheel":%d,"last_event":"%s"}\n' \
-            "$_en" "$_w" "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" \
+        printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"t_wheel":%d,"last_event":"%s"}\n' \
+            "$_en" "$_w" "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" \
             "$AH_T1" "$AH_T2" "$AH_T3" "$AH_TW" "$(jesc "$_le")"
         ;;
     set)

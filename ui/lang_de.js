@@ -411,5 +411,8 @@ var strings = {
     "Always": "Immer",
     "Updating auto-heat settings...": "Auto-Heizung wird aktualisiert...",
     "Testing ignition auto-heat...": "Auto-Heizung wird getestet...",
-    "Ignition auto-heat": "Zündungs-Heizung"
+    "Ignition auto-heat": "Zündungs-Heizung",
+    "Driver Only": "Nur Fahrer",
+    "Solo": "Solo",
+    "Solo climate active (last: %1)": "Nur-Fahrer-Klima aktiv (zuletzt: %1)"
 };

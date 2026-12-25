@@ -411,5 +411,8 @@ var strings = {
     "Always": "Sempre",
     "Updating auto-heat settings...": "Aggiornamento riscaldamento automatico...",
     "Testing ignition auto-heat...": "Test riscaldamento automatico...",
-    "Ignition auto-heat": "Riscaldamento avvio"
+    "Ignition auto-heat": "Riscaldamento avvio",
+    "Driver Only": "Solo guida",
+    "Solo": "Solo",
+    "Solo climate active (last: %1)": "Clima solo guida attivo (ultimo: %1)"
 };

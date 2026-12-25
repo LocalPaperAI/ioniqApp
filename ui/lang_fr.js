@@ -411,5 +411,8 @@ var strings = {
     "Always": "Toujours",
     "Updating auto-heat settings...": "Mise à jour du chauffage auto...",
     "Testing ignition auto-heat...": "Test du chauffage auto...",
-    "Ignition auto-heat": "Chauffage au contact"
+    "Ignition auto-heat": "Chauffage au contact",
+    "Driver Only": "Conducteur seul",
+    "Solo": "Solo",
+    "Solo climate active (last: %1)": "Clim conducteur seul active (dernier : %1)"
 };
