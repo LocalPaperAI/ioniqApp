@@ -4,6 +4,24 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.16] — 2026-12-25 — Context-Aware Per-Seat Auto-Heat Controls & Instant Zero-Popup Temperature Stepping (`#20`)
+
+- **Seat-accurate threshold controls (`#20`, reported by `@blfarkas`):**
+  - Selecting **`Rear L`** or **`Rear R`** now displays only **`Low`** and **`High`** temperature thresholds (matching the 2-stage rear seat heaters, with no `Med` or `Wheel` controls).
+  - Selecting **`Passenger`** now displays only **`Low`**, **`Med`**, and **`High`** seat thresholds (hiding the driver's **`Wheel`** threshold).
+  - Selecting **`All Seats`** or **`Driver`** continues to show all four **`Low`**, **`Med`**, **`High`**, and **`Wheel`** steppers.
+- **Instant temperature stepping without blocking `"Updating auto-heat settings..."` popups (`#20`):**
+  - Tapping **`−`** or **`+`** on any Auto-Heat temperature threshold now updates the displayed `< X°C` value immediately on screen so you can tap through multiple degrees rapidly, then saves all updated thresholds silently in the background after **5 seconds** of idle input (or immediately if you press **`Test`**, switch tabs, or return to **Home**).
+
+<details>
+<summary>Technical details</summary>
+
+- `ui/IoniqControlApp.qml`: Replaces per-tap modal `runAction()` calls on temperature steppers with immediate local monotonic clamping (`adjustAhThreshold()`), a 5000 ms debounce timer (`ahSaveTimer`), and a non-blocking `flushAhThresholds()` batch `POST /api/autoheat/set` (guarded against poll overwrites via `ahThreshDirty` / `ahThreshSaving` / `ahThreshEditGen`, and flushed on `onCurrentTabChanged`, `ahTestMa`, and `backMa`); renders 2 (`Low`/`High`), 3 (`Low`/`Med`/`High`), or 4 (`Low`/`Med`/`High`/`Wheel`) steppers according to `ahThreshZone`.
+- `backend/ioniq-autoheat.c`, `backend/ioniq-autoheat.sh`: Adds `desired_seat_level_for_opt()` so 2-step rear heaters (`seat_heat_steps(opt) == 2`) transition directly between `Low` (`seat_t1`) and `High` (`seat_t3`), syncs `rl_t2`/`rr_t2` with `rl_t3`/`rr_t3`, and covers 2-step vs 3-step threshold selection in `--selftest`.
+</details>
+
+---
+
 ## [v2.8.15] — 2026-12-25 — French EV Power Telemetry Label Polish (`#23`)
 
 - **Clearer French EV battery power labels in the Split-Screen EV Panel (`#23`, thanks `@kelyaenn`!):**

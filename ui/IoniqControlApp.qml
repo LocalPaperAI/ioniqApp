@@ -57,6 +57,7 @@ Rectangle {
 
     property string apiBase: "http://127.0.0.1:8787"
     property int currentTab: 0          // 0=CarPlay&SSH, 1=Vehicle, 2=Wi-Fi Details, 3=Wi-Fi Networks, 4=Tools&Logs, 5=Settings
+    onCurrentTabChanged: { if (ahThreshDirty) flushAhThresholds(null); }
     property bool backendOnline: false
     property bool initialLoadPending: true
     property bool mockMode: false
@@ -137,8 +138,11 @@ Rectangle {
     property int ahRrT3: 0
     property string ahThreshZone: "all"
     property bool ahThreshUserPicked: false
+    property bool ahThreshDirty: false
+    property bool ahThreshSaving: false
+    property int ahThreshEditGen: 0
     property bool ahSeatsUniform: (ahDrvT1 === ahPasT1 && ahDrvT1 === ahRlT1 && ahDrvT1 === ahRrT1 &&
-                                   ahDrvT2 === ahPasT2 && ahDrvT2 === ahRlT2 && ahDrvT2 === ahRrT2 &&
+                                   ahDrvT2 === ahPasT2 &&
                                    ahDrvT3 === ahPasT3 && ahDrvT3 === ahRlT3 && ahDrvT3 === ahRrT3)
     property int ahMaxActiveT1: {
         var m = -99;
@@ -480,24 +484,26 @@ Rectangle {
                 ahRl = d.autoheat.rl || "off";
                 ahRr = d.autoheat.rr || "off";
                 ahDriverOnly = d.autoheat.driver_only || "off";
-                if (typeof d.autoheat.t_lvl1 === "number") ahTLvl1 = d.autoheat.t_lvl1;
-                if (typeof d.autoheat.t_lvl2 === "number") ahTLvl2 = d.autoheat.t_lvl2;
-                if (typeof d.autoheat.t_lvl3 === "number") ahTLvl3 = d.autoheat.t_lvl3;
-                if (typeof d.autoheat.t_wheel === "number") ahTWheel = d.autoheat.t_wheel;
-                ahDrvT1 = (typeof d.autoheat.drv_t1 === "number") ? d.autoheat.drv_t1 : ahTLvl1;
-                ahDrvT2 = (typeof d.autoheat.drv_t2 === "number") ? d.autoheat.drv_t2 : ahTLvl2;
-                ahDrvT3 = (typeof d.autoheat.drv_t3 === "number") ? d.autoheat.drv_t3 : ahTLvl3;
-                ahPasT1 = (typeof d.autoheat.pas_t1 === "number") ? d.autoheat.pas_t1 : ahTLvl1;
-                ahPasT2 = (typeof d.autoheat.pas_t2 === "number") ? d.autoheat.pas_t2 : ahTLvl2;
-                ahPasT3 = (typeof d.autoheat.pas_t3 === "number") ? d.autoheat.pas_t3 : ahTLvl3;
-                ahRlT1 = (typeof d.autoheat.rl_t1 === "number") ? d.autoheat.rl_t1 : ahTLvl1;
-                ahRlT2 = (typeof d.autoheat.rl_t2 === "number") ? d.autoheat.rl_t2 : ahTLvl2;
-                ahRlT3 = (typeof d.autoheat.rl_t3 === "number") ? d.autoheat.rl_t3 : ahTLvl3;
-                ahRrT1 = (typeof d.autoheat.rr_t1 === "number") ? d.autoheat.rr_t1 : ahTLvl1;
-                ahRrT2 = (typeof d.autoheat.rr_t2 === "number") ? d.autoheat.rr_t2 : ahTLvl2;
-                ahRrT3 = (typeof d.autoheat.rr_t3 === "number") ? d.autoheat.rr_t3 : ahTLvl3;
-                if (!ahThreshUserPicked && ahThreshZone === "all" && !ahSeatsUniform) {
-                    ahThreshZone = "drv";
+                if (!ahThreshDirty && !ahThreshSaving) {
+                    if (typeof d.autoheat.t_lvl1 === "number") ahTLvl1 = d.autoheat.t_lvl1;
+                    if (typeof d.autoheat.t_lvl2 === "number") ahTLvl2 = d.autoheat.t_lvl2;
+                    if (typeof d.autoheat.t_lvl3 === "number") ahTLvl3 = d.autoheat.t_lvl3;
+                    if (typeof d.autoheat.t_wheel === "number") ahTWheel = d.autoheat.t_wheel;
+                    ahDrvT1 = (typeof d.autoheat.drv_t1 === "number") ? d.autoheat.drv_t1 : ahTLvl1;
+                    ahDrvT2 = (typeof d.autoheat.drv_t2 === "number") ? d.autoheat.drv_t2 : ahTLvl2;
+                    ahDrvT3 = (typeof d.autoheat.drv_t3 === "number") ? d.autoheat.drv_t3 : ahTLvl3;
+                    ahPasT1 = (typeof d.autoheat.pas_t1 === "number") ? d.autoheat.pas_t1 : ahTLvl1;
+                    ahPasT2 = (typeof d.autoheat.pas_t2 === "number") ? d.autoheat.pas_t2 : ahTLvl2;
+                    ahPasT3 = (typeof d.autoheat.pas_t3 === "number") ? d.autoheat.pas_t3 : ahTLvl3;
+                    ahRlT1 = (typeof d.autoheat.rl_t1 === "number") ? d.autoheat.rl_t1 : ahTLvl1;
+                    ahRlT2 = (typeof d.autoheat.rl_t2 === "number") ? d.autoheat.rl_t2 : ahTLvl2;
+                    ahRlT3 = (typeof d.autoheat.rl_t3 === "number") ? d.autoheat.rl_t3 : ahTLvl3;
+                    ahRrT1 = (typeof d.autoheat.rr_t1 === "number") ? d.autoheat.rr_t1 : ahTLvl1;
+                    ahRrT2 = (typeof d.autoheat.rr_t2 === "number") ? d.autoheat.rr_t2 : ahTLvl2;
+                    ahRrT3 = (typeof d.autoheat.rr_t3 === "number") ? d.autoheat.rr_t3 : ahTLvl3;
+                    if (!ahThreshUserPicked && ahThreshZone === "all" && !ahSeatsUniform) {
+                        ahThreshZone = "drv";
+                    }
                 }
                 ahLastEvent = d.autoheat.last_event || "none";
             }
@@ -974,12 +980,130 @@ Rectangle {
         onTriggered: toastText = ""
     }
 
+    function clampAhTemp(v) {
+        return Math.max(-25, Math.min(25, v));
+    }
+
+    function adjustAhThreshold(key, newVal) {
+        var nv = clampAhTemp(newVal);
+        if (key === "t_wheel") {
+            ahTWheel = nv;
+        } else if (key === "t_lvl1") {
+            ahTLvl1 = nv;
+            ahDrvT1 = nv; if (ahDrvT2 > ahDrvT1) ahDrvT2 = ahDrvT1; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+            ahPasT1 = nv; if (ahPasT2 > ahPasT1) ahPasT2 = ahPasT1; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+            ahRlT1  = nv; if (ahRlT2  > ahRlT1)  ahRlT2  = ahRlT1;  if (ahRlT3  > ahRlT2)  ahRlT3  = ahRlT2;
+            ahRrT1  = nv; if (ahRrT2  > ahRrT1)  ahRrT2  = ahRrT1;  if (ahRrT3  > ahRrT2)  ahRrT3  = ahRrT2;
+            ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+        } else if (key === "t_lvl2") {
+            ahTLvl2 = nv;
+            ahDrvT2 = nv; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+            ahPasT2 = nv; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+            ahRlT2  = nv; if (ahRlT1  < ahRlT2)  ahRlT1  = ahRlT2;  if (ahRlT3  > ahRlT2)  ahRlT3  = ahRlT2;
+            ahRrT2  = nv; if (ahRrT1  < ahRrT2)  ahRrT1  = ahRrT2;  if (ahRrT3  > ahRrT2)  ahRrT3  = ahRrT2;
+            ahTLvl1 = ahDrvT1; ahTLvl3 = ahDrvT3;
+        } else if (key === "t_lvl3") {
+            ahTLvl3 = nv;
+            ahDrvT3 = nv; if (ahDrvT2 < ahDrvT3) ahDrvT2 = ahDrvT3; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2;
+            ahPasT3 = nv; if (ahPasT2 < ahPasT3) ahPasT2 = ahPasT3; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2;
+            ahRlT3  = nv; ahRlT2 = nv; if (ahRlT1 < ahRlT3) ahRlT1 = ahRlT3;
+            ahRrT3  = nv; ahRrT2 = nv; if (ahRrT1 < ahRrT3) ahRrT1 = ahRrT3;
+            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2;
+        } else if (key === "drv_t1") {
+            ahDrvT1 = nv; if (ahDrvT2 > ahDrvT1) ahDrvT2 = ahDrvT1; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+        } else if (key === "drv_t2") {
+            ahDrvT2 = nv; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+        } else if (key === "drv_t3") {
+            ahDrvT3 = nv; if (ahDrvT2 < ahDrvT3) ahDrvT2 = ahDrvT3; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2;
+            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+        } else if (key === "pas_t1") {
+            ahPasT1 = nv; if (ahPasT2 > ahPasT1) ahPasT2 = ahPasT1; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+        } else if (key === "pas_t2") {
+            ahPasT2 = nv; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+        } else if (key === "pas_t3") {
+            ahPasT3 = nv; if (ahPasT2 < ahPasT3) ahPasT2 = ahPasT3; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2;
+        } else if (key === "rl_t1") {
+            ahRlT1 = nv; if (ahRlT3 > ahRlT1) ahRlT3 = ahRlT1; ahRlT2 = ahRlT3;
+        } else if (key === "rl_t3") {
+            ahRlT3 = nv; ahRlT2 = nv; if (ahRlT1 < ahRlT3) ahRlT1 = ahRlT3;
+        } else if (key === "rr_t1") {
+            ahRrT1 = nv; if (ahRrT3 > ahRrT1) ahRrT3 = ahRrT1; ahRrT2 = ahRrT3;
+        } else if (key === "rr_t3") {
+            ahRrT3 = nv; ahRrT2 = nv; if (ahRrT1 < ahRrT3) ahRrT1 = ahRrT3;
+        }
+        ahThreshEditGen += 1;
+        ahThreshDirty = true;
+        ahSaveTimer.restart();
+    }
+
+    function flushAhThresholds(afterCb) {
+        ahSaveTimer.stop();
+        if (!ahThreshDirty || isDestroyed) {
+            if (afterCb) afterCb();
+            return;
+        }
+        var sentGen = ahThreshEditGen;
+        var extra = "drv_t1=" + ahDrvT1 + ",drv_t2=" + ahDrvT2 + ",drv_t3=" + ahDrvT3
+                  + ",pas_t1=" + ahPasT1 + ",pas_t2=" + ahPasT2 + ",pas_t3=" + ahPasT3
+                  + ",rl_t1=" + ahRlT1 + ",rl_t2=" + ahRlT3 + ",rl_t3=" + ahRlT3
+                  + ",rr_t1=" + ahRrT1 + ",rr_t2=" + ahRrT3 + ",rr_t3=" + ahRrT3
+                  + ",t_wheel=" + ahTWheel;
+        ahThreshSaving = true;
+        var xhr = new XMLHttpRequest();
+        var done = false;
+        xhr.open("POST", apiBase + "/api/autoheat/set");
+        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        xhr.onreadystatechange = function() {
+            if (done || xhr.readyState !== XMLHttpRequest.DONE) return;
+            done = true;
+            ahThreshSaving = false;
+            if (isDestroyed) return;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                var ok = false;
+                var msg = "";
+                try {
+                    var d = JSON.parse(xhr.responseText);
+                    ok = !!(d && d.ok);
+                    msg = (d && d.message) ? d.message : "";
+                } catch (e) {}
+                if (ok) {
+                    if (ahThreshEditGen === sentGen) {
+                        ahThreshDirty = false;
+                        showToast(msg || tr("Done"), false);
+                        fetchStatus(false);
+                    } else {
+                        ahSaveTimer.restart();
+                    }
+                } else {
+                    ahThreshDirty = false;
+                    showToast(msg || tr("Operation failed"), true);
+                    fetchStatus(false);
+                }
+            } else {
+                ahThreshDirty = false;
+                showToast(tr("Backend unreachable (HTTP %1)", xhr.status), true);
+            }
+            if (afterCb) afterCb();
+        };
+        xhr.send("extra=" + encodeURIComponent(extra));
+    }
+
+    Timer {
+        id: ahSaveTimer
+        interval: 5000
+        repeat: false
+        onTriggered: flushAhThresholds(null)
+    }
+
     Component.onCompleted: {
         fetchStatus(true);
         fetchSavedWifi();
     }
 
     Component.onDestruction: {
+        ahSaveTimer.stop();
         isDestroyed = true;
         pollTimer.stop();
         fastRevalidateTimer.stop();
@@ -1025,7 +1149,14 @@ Rectangle {
                 }
                 MouseArea {
                     id: backMa; anchors.fill: parent
-                    onClicked: { playBeep(); appRoot.closeRequested(); }
+                    onClicked: {
+                        playBeep();
+                        if (appRoot.ahThreshDirty) {
+                            appRoot.flushAhThresholds(function() { appRoot.closeRequested(); });
+                        } else {
+                            appRoot.closeRequested();
+                        }
+                    }
                 }
             }
 
@@ -2823,10 +2954,17 @@ Rectangle {
                                     id: ahTestMa; anchors.fill: parent
                                     onClicked: {
                                         playBeep();
-                                        runAction(
-                                            tr("Testing ignition auto-heat..."),
-                                            "/api/autoheat/trigger", ""
-                                        );
+                                        var doTrigger = function() {
+                                            runAction(
+                                                tr("Testing ignition auto-heat..."),
+                                                "/api/autoheat/trigger", ""
+                                            );
+                                        };
+                                        if (appRoot.ahThreshDirty) {
+                                            appRoot.flushAhThresholds(doTrigger);
+                                        } else {
+                                            doTrigger();
+                                        }
                                     }
                                 }
                             }
@@ -2969,49 +3107,60 @@ Rectangle {
                             }
                         }
 
-                        // 4 Outside Temperature Threshold Steppers (Low / Med / High / Wheel)
+                        // Context-Aware Outside Temperature Threshold Steppers
+                        // - All Seats / Driver: Low, Med, High, Wheel (4 steppers)
+                        // - Passenger:          Low, Med, High        (3 steppers; no steering wheel)
+                        // - Rear L / Rear R:    Low, High             (2 steppers; 2-stage rear heaters, no wheel)
                         Row {
                             x: 36; y: 366
                             width: parent.width - 68
                             spacing: 12
 
                             Repeater {
-                                model: [
+                                model: (appRoot.ahThreshZone === "rl" || appRoot.ahThreshZone === "rr") ? [
                                     {
-                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl1" : (appRoot.ahThreshZone + "_t1"),
+                                        key: appRoot.ahThreshZone + "_t1",
                                         title: tr("Low"),
-                                        val: (appRoot.ahThreshZone === "pas") ? appRoot.ahPasT1
-                                           : (appRoot.ahThreshZone === "rl")  ? appRoot.ahRlT1
-                                           : (appRoot.ahThreshZone === "rr")  ? appRoot.ahRrT1
-                                           : (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT1
-                                           : appRoot.ahTLvl1
+                                        w: 434,
+                                        val: (appRoot.ahThreshZone === "rl") ? appRoot.ahRlT1 : appRoot.ahRrT1
                                     },
                                     {
-                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl2" : (appRoot.ahThreshZone + "_t2"),
-                                        title: tr("Med"),
-                                        val: (appRoot.ahThreshZone === "pas") ? appRoot.ahPasT2
-                                           : (appRoot.ahThreshZone === "rl")  ? appRoot.ahRlT2
-                                           : (appRoot.ahThreshZone === "rr")  ? appRoot.ahRrT2
-                                           : (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT2
-                                           : appRoot.ahTLvl2
-                                    },
-                                    {
-                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl3" : (appRoot.ahThreshZone + "_t3"),
+                                        key: appRoot.ahThreshZone + "_t3",
                                         title: tr("High"),
-                                        val: (appRoot.ahThreshZone === "pas") ? appRoot.ahPasT3
-                                           : (appRoot.ahThreshZone === "rl")  ? appRoot.ahRlT3
-                                           : (appRoot.ahThreshZone === "rr")  ? appRoot.ahRrT3
-                                           : (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT3
-                                           : appRoot.ahTLvl3
+                                        w: 434,
+                                        val: (appRoot.ahThreshZone === "rl") ? appRoot.ahRlT3 : appRoot.ahRrT3
+                                    }
+                                ] : (appRoot.ahThreshZone === "pas") ? [
+                                    { key: "pas_t1", title: tr("Low"),  w: 285, val: appRoot.ahPasT1 },
+                                    { key: "pas_t2", title: tr("Med"),  w: 285, val: appRoot.ahPasT2 },
+                                    { key: "pas_t3", title: tr("High"), w: 285, val: appRoot.ahPasT3 }
+                                ] : [
+                                    {
+                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl1" : "drv_t1",
+                                        title: tr("Low"),
+                                        w: 211,
+                                        val: (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT1 : appRoot.ahTLvl1
                                     },
-                                    { key: "t_wheel", title: tr("Wheel"), val: appRoot.ahTWheel }
+                                    {
+                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl2" : "drv_t2",
+                                        title: tr("Med"),
+                                        w: 211,
+                                        val: (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT2 : appRoot.ahTLvl2
+                                    },
+                                    {
+                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl3" : "drv_t3",
+                                        title: tr("High"),
+                                        w: 211,
+                                        val: (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT3 : appRoot.ahTLvl3
+                                    },
+                                    { key: "t_wheel", title: tr("Wheel"), w: 211, val: appRoot.ahTWheel }
                                 ]
                                 delegate: Rectangle {
                                     id: tStepCard
                                     property var tItem: modelData
-                                    width: 211; height: 58; radius: 11
+                                    width: tStepCard.tItem.w; height: 58; radius: 11
                                     color: cCardBg
-                                    border.color: cDividerStrong
+                                    border.color: appRoot.ahThreshDirty ? cAccent : cDividerStrong
                                     border.width: 1
 
                                     Rectangle {
@@ -3031,19 +3180,14 @@ Rectangle {
                                             id: tDecMa; anchors.fill: parent
                                             onClicked: {
                                                 playBeep();
-                                                var nv = Math.max(-25, tStepCard.tItem.val - 1);
-                                                runAction(
-                                                    tr("Updating auto-heat settings..."),
-                                                    "/api/autoheat/set",
-                                                    "extra=" + tStepCard.tItem.key + "=" + nv
-                                                );
+                                                appRoot.adjustAhThreshold(tStepCard.tItem.key, tStepCard.tItem.val - 1);
                                             }
                                         }
                                     }
 
                                     Column {
                                         anchors.centerIn: parent
-                                        width: 103
+                                        width: parent.width - 108
                                         spacing: 0
                                         Text {
                                             width: parent.width
@@ -3081,12 +3225,7 @@ Rectangle {
                                             id: tIncMa; anchors.fill: parent
                                             onClicked: {
                                                 playBeep();
-                                                var nv = Math.min(25, tStepCard.tItem.val + 1);
-                                                runAction(
-                                                    tr("Updating auto-heat settings..."),
-                                                    "/api/autoheat/set",
-                                                    "extra=" + tStepCard.tItem.key + "=" + nv
-                                                );
+                                                appRoot.adjustAhThreshold(tStepCard.tItem.key, tStepCard.tItem.val + 1);
                                             }
                                         }
                                     }

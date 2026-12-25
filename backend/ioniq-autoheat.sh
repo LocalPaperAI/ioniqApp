@@ -427,8 +427,8 @@ apply_tokens() {
                         rl_t3)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
                             AH_RL_T3=$(clamp_int "$_v" "$AH_RL_T3")
-                            [ "$AH_RL_T2" -lt "$AH_RL_T3" ] && AH_RL_T2=$AH_RL_T3
-                            [ "$AH_RL_T1" -lt "$AH_RL_T2" ] && AH_RL_T1=$AH_RL_T2
+                            AH_RL_T2=$AH_RL_T3
+                            [ "$AH_RL_T1" -lt "$AH_RL_T3" ] && AH_RL_T1=$AH_RL_T3
                             _changed=1 ;;
                         rr_t1)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
@@ -445,8 +445,8 @@ apply_tokens() {
                         rr_t3)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
                             AH_RR_T3=$(clamp_int "$_v" "$AH_RR_T3")
-                            [ "$AH_RR_T2" -lt "$AH_RR_T3" ] && AH_RR_T2=$AH_RR_T3
-                            [ "$AH_RR_T1" -lt "$AH_RR_T2" ] && AH_RR_T1=$AH_RR_T2
+                            AH_RR_T2=$AH_RR_T3
+                            [ "$AH_RR_T1" -lt "$AH_RR_T3" ] && AH_RR_T1=$AH_RR_T3
                             _changed=1 ;;
                         t_wheel)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac

@@ -488,6 +488,16 @@ static int seat_heat_steps(uint8_t opt) {
     }
 }
 
+static int desired_seat_level_for_opt(double temp_c, const AutoHeatConfig *cfg, int zone, uint8_t opt) {
+    if (zone < 0 || zone >= NUM_SEATS) return 0;
+    if (seat_heat_steps(opt) == 2) {
+        if (temp_c < (double)cfg->seat_t3[zone]) return 3;
+        if (temp_c < (double)cfg->seat_t1[zone]) return 1;
+        return 0;
+    }
+    return desired_seat_level_zone(temp_c, cfg, zone);
+}
+
 static uint8_t seat_target_can_state(int desired_lvl, uint8_t opt) {
     int steps = seat_heat_steps(opt);
     if (steps <= 0 || desired_lvl <= 0) return 0;
@@ -1681,7 +1691,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
             }
 
             /* From here, this zone was eligible to be evaluated (auto / always / occupied) */
-            int z_lvl = desired_seat_level_zone(snap.temp_c, cfg, z);
+            int z_lvl = snap.seat_seen[z]
+                      ? desired_seat_level_for_opt(snap.temp_c, cfg, z, snap.seat_opt[z])
+                      : desired_seat_level_zone(snap.temp_c, cfg, z);
             if (z_lvl <= 0) {
                 log_msg("ZONE %s [%s]: temp=%.1f C >= %d C threshold -> keeping off",
                         kZoneShort[z], reason, snap.temp_c, cfg->seat_t1[z]);
@@ -2289,6 +2301,9 @@ static int run_selftest(void) {
     CHECK(seat_target_can_state(1, 6) == 6, "3-step L1 -> 6");
     CHECK(seat_target_can_state(2, 6) == 7, "3-step L2 -> 7");
     CHECK(seat_target_can_state(3, 2) == 8, "3-step L3 -> 8");
+    CHECK(desired_seat_level_for_opt(1.0, &cfg, ZONE_RL, 1) == 1, "2-step rear uses Low (t1) until High (t3)");
+    CHECK(desired_seat_level_for_opt(-4.5, &cfg, ZONE_RL, 1) == 3, "2-step rear uses High below t3");
+    CHECK(desired_seat_level_for_opt(1.0, &cfg, ZONE_RL, 6) == 2, "3-step seat uses Med below t2");
 
     /* 3. Exact 0x04A2 (all 4 seats) and 0x04CA (wheel) frame bytes vs AppHomeScreen */
     uint8_t fp[11], fr[11];
