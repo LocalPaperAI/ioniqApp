@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -32,12 +33,36 @@
 #define DEFAULT_CTL  "/rw_data/ioniqapp/bin/ioniqapp-ctl.sh"
 #define MAX_REQ      8192
 #define MAX_RESP     131072
+#define MAX_SAVED    32768
 #define MAX_FIELD    512
 #define MAX_WORKERS  8
+
+#define STATUS_FRESH_MS     1200
+#define STATUS_FAST_MAX_MS  300000
+#define SAVED_FRESH_MS      120000
+#define WARM_STALE_GUARD_MS 15000
+
+typedef struct {
+    uint64_t gen;
+    int      warming_status;
+    int64_t  warming_status_since_ms;
+    int      warming_saved;
+    int64_t  warming_saved_since_ms;
+    int64_t  status_ts_ms;
+    size_t   status_len;
+    char     status_json[MAX_RESP];
+    int64_t  saved_ts_ms;
+    size_t   saved_len;
+    char     saved_json[MAX_SAVED];
+} SharedCache;
 
 static const char *g_ctl_path = DEFAULT_CTL;
 static int g_mock_mode = 0;
 static volatile sig_atomic_t g_sigchld_flag = 0;
+static SharedCache *g_cache = NULL;
+static int g_lock_fd = -1;
+static int g_listen_fd = -1;
+static int g_client_fd = -1;
 
 static void on_sigchld(int sig) {
     (void)sig;
@@ -148,19 +173,72 @@ static void send_all(int fd, const char *buf, size_t len) {
     }
 }
 
-static void send_json(int fd, int status_code, const char *status_text, const char *body) {
-    char hdr[512];
+static void send_json_ex(int fd, int status_code, const char *status_text,
+                         const char *body, int64_t cache_age_ms) {
+    char hdr[640];
     size_t blen = strlen(body);
-    int hlen = snprintf(hdr, sizeof(hdr),
-        "HTTP/1.0 %d %s\r\n"
-        "Content-Type: application/json; charset=utf-8\r\n"
-        "Content-Length: %zu\r\n"
-        "Cache-Control: no-store\r\n"
-        "Connection: close\r\n"
-        "\r\n",
-        status_code, status_text, blen);
+    int hlen;
+    if (cache_age_ms >= 0) {
+        hlen = snprintf(hdr, sizeof(hdr),
+            "HTTP/1.0 %d %s\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            "Content-Length: %zu\r\n"
+            "X-Cache-Age-Ms: %lld\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n"
+            "\r\n",
+            status_code, status_text, blen, (long long)cache_age_ms);
+    } else {
+        hlen = snprintf(hdr, sizeof(hdr),
+            "HTTP/1.0 %d %s\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            "Content-Length: %zu\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n"
+            "\r\n",
+            status_code, status_text, blen);
+    }
     if (hlen > 0) send_all(fd, hdr, (size_t)hlen);
     send_all(fd, body, blen);
+}
+
+static void send_json(int fd, int status_code, const char *status_text, const char *body) {
+    send_json_ex(fd, status_code, status_text, body, -1);
+}
+
+static void cache_lock(void) {
+    if (g_lock_fd < 0) return;
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    while (fcntl(g_lock_fd, F_SETLKW, &fl) < 0 && errno == EINTR) {}
+}
+
+static void cache_unlock(void) {
+    if (g_lock_fd < 0) return;
+    struct flock fl;
+    memset(&fl, 0, sizeof(fl));
+    fl.l_type = F_UNLCK;
+    fl.l_whence = SEEK_SET;
+    while (fcntl(g_lock_fd, F_SETLK, &fl) < 0 && errno == EINTR) {}
+}
+
+static void cache_invalidate(int inv_status, int inv_saved) {
+    if (!g_cache) return;
+    cache_lock();
+    g_cache->gen++;
+    if (inv_status) {
+        g_cache->status_ts_ms = 0;
+        g_cache->status_len = 0;
+        g_cache->status_json[0] = '\0';
+    }
+    if (inv_saved) {
+        g_cache->saved_ts_ms = 0;
+        g_cache->saved_len = 0;
+        g_cache->saved_json[0] = '\0';
+    }
+    cache_unlock();
 }
 
 static void finish_client_socket(int cfd) {
@@ -343,6 +421,122 @@ static CtlResult run_ctl(const char *action, const char *ssid, const char *psk,
     }
     if (truncated) return CTL_TRUNCATED;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? CTL_OK : CTL_ERR;
+}
+
+static void cache_store_status(uint64_t expected_gen, const char *json) {
+    if (!g_cache || !json) return;
+    size_t len = strlen(json);
+    if (len == 0 || len >= sizeof(g_cache->status_json)) return;
+    int64_t now = monotonic_ms();
+    cache_lock();
+    if (g_cache->gen == expected_gen) {
+        memcpy(g_cache->status_json, json, len + 1);
+        g_cache->status_len = len;
+        g_cache->status_ts_ms = now > 0 ? now : 1;
+    }
+    cache_unlock();
+}
+
+static void cache_store_saved(uint64_t expected_gen, const char *json) {
+    if (!g_cache || !json) return;
+    size_t len = strlen(json);
+    if (len == 0 || len >= sizeof(g_cache->saved_json)) return;
+    int64_t now = monotonic_ms();
+    cache_lock();
+    if (g_cache->gen == expected_gen) {
+        memcpy(g_cache->saved_json, json, len + 1);
+        g_cache->saved_len = len;
+        g_cache->saved_ts_ms = now > 0 ? now : 1;
+    }
+    cache_unlock();
+}
+
+/* Detached background pre-warm / stale-while-revalidate worker (double-forked so PID 1 reaps it
+ * without touching main()'s active_workers counter). */
+static void trigger_async_warm(int want_status, int want_saved) {
+    if (!g_cache || (!want_status && !want_saved)) return;
+    int do_status = 0, do_saved = 0;
+    int64_t now = monotonic_ms();
+
+    cache_lock();
+    if (want_status) {
+        if (!g_cache->warming_status || (now - g_cache->warming_status_since_ms) > WARM_STALE_GUARD_MS) {
+            g_cache->warming_status = 1;
+            g_cache->warming_status_since_ms = now;
+            do_status = 1;
+        }
+    }
+    if (want_saved) {
+        if (!g_cache->warming_saved || (now - g_cache->warming_saved_since_ms) > WARM_STALE_GUARD_MS) {
+            g_cache->warming_saved = 1;
+            g_cache->warming_saved_since_ms = now;
+            do_saved = 1;
+        }
+    }
+    cache_unlock();
+
+    if (!do_status && !do_saved) return;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        cache_lock();
+        if (do_status) g_cache->warming_status = 0;
+        if (do_saved) g_cache->warming_saved = 0;
+        cache_unlock();
+        return;
+    }
+    if (pid == 0) {
+        pid_t gpid = fork();
+        if (gpid < 0) {
+            cache_lock();
+            if (do_status) g_cache->warming_status = 0;
+            if (do_saved) g_cache->warming_saved = 0;
+            cache_unlock();
+            _exit(1);
+        }
+        if (gpid > 0) {
+            _exit(0);
+        }
+        if (g_listen_fd >= 0) { close(g_listen_fd); g_listen_fd = -1; }
+        if (g_client_fd >= 0) { close(g_client_fd); g_client_fd = -1; }
+        signal(SIGCHLD, SIG_DFL);
+        char *buf = calloc(1, MAX_RESP);
+        if (buf) {
+            if (do_status) {
+                uint64_t gen0;
+                cache_lock();
+                gen0 = g_cache->gen;
+                cache_unlock();
+                int ec = -1;
+                buf[0] = '\0';
+                if (run_ctl("status", "", "", "", "", "", buf, MAX_RESP, &ec) == CTL_OK) {
+                    char *p = buf;
+                    while (*p && isspace((unsigned char)*p)) p++;
+                    if (*p == '{') cache_store_status(gen0, p);
+                }
+            }
+            if (do_saved) {
+                uint64_t gen0;
+                cache_lock();
+                gen0 = g_cache->gen;
+                cache_unlock();
+                int ec = -1;
+                buf[0] = '\0';
+                if (run_ctl("wifi_saved", "", "", "", "", "", buf, MAX_RESP, &ec) == CTL_OK) {
+                    char *p = buf;
+                    while (*p && isspace((unsigned char)*p)) p++;
+                    if (*p == '{') cache_store_saved(gen0, p);
+                }
+            }
+            free(buf);
+        }
+        cache_lock();
+        if (do_status) g_cache->warming_status = 0;
+        if (do_saved) g_cache->warming_saved = 0;
+        cache_unlock();
+        _exit(0);
+    }
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
 }
 
 static int read_http_request(int cfd, char *req, size_t req_cap,
@@ -663,7 +857,7 @@ static void handle_client(int cfd) {
 
     const char *params = requires_post ? (req + header_end) : query;
 
-    char ssid[MAX_FIELD], psk[MAX_FIELD], use_saved[32], extra[MAX_FIELD], lang[16];
+    char ssid[MAX_FIELD], psk[MAX_FIELD], use_saved[32], extra[MAX_FIELD], lang[16], fast_q[16];
     get_param(params, "ssid", ssid, sizeof(ssid));
     get_param(params, "psk", psk, sizeof(psk));
     get_param(params, "use_saved", use_saved, sizeof(use_saved));
@@ -675,11 +869,54 @@ static void handle_client(int cfd) {
     if (!extra[0]) get_param(params, "text", extra, sizeof(extra));
     if (!extra[0]) get_param(params, "preset", extra, sizeof(extra));
     get_param(params, "lang", lang, sizeof(lang));
+    get_param(query, "fast", fast_q, sizeof(fast_q));
+    int is_status = (strcmp(action, "status") == 0);
+    int is_saved = (strcmp(action, "wifi_saved") == 0);
+    int is_fast = (strcmp(fast_q, "1") == 0);
+    int is_saved_mut = (strcmp(action, "wifi_connect") == 0 || strcmp(action, "wifi_forget") == 0);
 
     char *resp = calloc(1, MAX_RESP);
     if (!resp) {
         send_json(cfd, 500, "Internal Server Error", "{\"ok\":false,\"error\":\"oom\"}");
         return;
+    }
+
+    uint64_t start_gen = 0;
+    if (g_cache && (is_status || is_saved)) {
+        int64_t now = monotonic_ms();
+        int hit = 0;
+        int64_t age = 0;
+        cache_lock();
+        start_gen = g_cache->gen;
+        if (is_status && g_cache->status_ts_ms > 0 && g_cache->status_len > 0) {
+            age = now - g_cache->status_ts_ms;
+            if (age < 0) age = 0;
+            if (age <= STATUS_FRESH_MS || (is_fast && age <= STATUS_FAST_MAX_MS)) {
+                memcpy(resp, g_cache->status_json, g_cache->status_len + 1);
+                hit = 1;
+            }
+        } else if (is_saved && g_cache->saved_ts_ms > 0 && g_cache->saved_len > 0) {
+            age = now - g_cache->saved_ts_ms;
+            if (age < 0) age = 0;
+            if (age <= SAVED_FRESH_MS) {
+                memcpy(resp, g_cache->saved_json, g_cache->saved_len + 1);
+                hit = 1;
+            }
+        }
+        cache_unlock();
+
+        if (hit) {
+            send_json_ex(cfd, 200, "OK", resp, age);
+            free(resp);
+            if (is_status && age > 1000) {
+                trigger_async_warm(1, 0);
+            }
+            return;
+        }
+    }
+
+    if (requires_post) {
+        cache_invalidate(1, is_saved_mut);
     }
 
     int exit_code = -1;
@@ -692,7 +929,21 @@ static void handle_client(int cfd) {
     } else if (cres == CTL_TRUNCATED) {
         send_json(cfd, 500, "Internal Server Error", "{\"ok\":false,\"error\":\"ctl_truncated\"}");
     } else if (cres == CTL_OK && (*p == '{' || *p == '[')) {
-        send_json(cfd, 200, "OK", p);
+        if (is_status) {
+            cache_store_status(start_gen, p);
+            send_json_ex(cfd, 200, "OK", p, 0);
+        } else if (is_saved) {
+            cache_store_saved(start_gen, p);
+            send_json_ex(cfd, 200, "OK", p, 0);
+        } else {
+            if (requires_post) {
+                cache_invalidate(1, is_saved_mut);
+            }
+            send_json(cfd, 200, "OK", p);
+            if (requires_post) {
+                trigger_async_warm(1, is_saved_mut);
+            }
+        }
     } else {
         char errbuf[256];
         snprintf(errbuf, sizeof(errbuf),
@@ -755,10 +1006,29 @@ int main(int argc, char **argv) {
         close(sfd);
         return 1;
     }
+    g_listen_fd = sfd;
+
+    void *sh = mmap(NULL, sizeof(SharedCache), PROT_READ | PROT_WRITE,
+                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (sh != MAP_FAILED) {
+        g_cache = (SharedCache *)sh;
+        memset(g_cache, 0, sizeof(*g_cache));
+        char lpath[128];
+        snprintf(lpath, sizeof(lpath), "/tmp/.ioniqappd.%d.lock", port);
+        g_lock_fd = open(lpath, O_CREAT | O_RDWR, 0600);
+        if (g_lock_fd >= 0) {
+            unlink(lpath);
+            set_cloexec(g_lock_fd);
+        }
+    }
 
     fprintf(stderr, "ioniqappd listening on 127.0.0.1:%d (ctl=%s mock=%d)\n",
             port, g_ctl_path, g_mock_mode);
     fflush(stderr);
+
+    /* Pre-warm status + saved Wi-Fi snapshot immediately in the background so opening
+     * IONIQ Control responds in < 1 ms without waiting for a cold shell fork. */
+    trigger_async_warm(1, 1);
 
     int active_workers = 0;
     for (;;) {
@@ -794,6 +1064,8 @@ int main(int argc, char **argv) {
         }
         if (pid == 0) {
             close(sfd);
+            g_listen_fd = -1;
+            g_client_fd = cfd;
             signal(SIGCHLD, SIG_DFL);
             handle_client(cfd);
             finish_client_socket(cfd);

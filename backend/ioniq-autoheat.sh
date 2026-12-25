@@ -50,17 +50,24 @@ smack_open() {
 smack_open "$RUNDIR"
 
 jesc() {
-    printf '%s' "$1" | awk '
-        BEGIN { RS=""; ORS="" }
-        {
-            gsub(/\\/, "\\\\")
-            gsub(/"/, "\\\"")
-            gsub(/\r/, "")
-            gsub(/\t/, " ")
-            gsub(/\n/, " ")
-            printf "%s", $0
-        }
-    '
+    case "$1" in
+        *\\*|*\"*|*[[:cntrl:]]*)
+            printf '%s' "$1" | awk '
+                BEGIN { RS=""; ORS="" }
+                {
+                    gsub(/\\/, "\\\\")
+                    gsub(/"/, "\\\"")
+                    gsub(/\r/, "")
+                    gsub(/\t/, " ")
+                    gsub(/\n/, " ")
+                    printf "%s", $0
+                }
+            '
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
 }
 
 AH_DRV="off"
@@ -109,6 +116,19 @@ norm_do() {
     esac
 }
 
+_AH_CR=$(printf '\r')
+strip_ws_into() {
+    _sw=$1
+    _sw=${_sw%"$_AH_CR"}
+    while :; do
+        case "$_sw" in ' '*|'	'*|"$_AH_CR"*) _sw=${_sw#?} ;; *) break ;; esac
+    done
+    while :; do
+        case "$_sw" in *' '|*'	'|*"$_AH_CR") _sw=${_sw%?} ;; *) break ;; esac
+    done
+    eval "$2=\$_sw"
+}
+
 load_conf() {
     AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"
     AH_DRV_T1=10; AH_DRV_T2=5; AH_DRV_T3=0
@@ -121,9 +141,9 @@ load_conf() {
     _hl1=0; _hl2=0; _hl3=0
     _hr1=0; _hr2=0; _hr3=0
     [ -f "$CONF" ] || return 0
-    while IFS='=' read -r _k _v; do
-        _k=$(printf '%s' "${_k:-}" | tr -d ' \t\r')
-        _v=$(printf '%s' "${_v:-}" | tr -d ' \t\r')
+    while IFS='=' read -r _k _v || [ -n "${_k:-}" ]; do
+        strip_ws_into "${_k:-}" _k
+        strip_ws_into "${_v:-}" _v
         case "$_k" in
             ''|'#'*) ;;
             drv)         AH_DRV=$(norm_drv "$_v") ;;

@@ -49,6 +49,19 @@ sha_of() {
 
 label_floor() {
     command -v chsmack >/dev/null 2>&1 || return 0
+    _lf_all=1
+    _lf_any=0
+    for _p in "$@"; do
+        if [ -e "$_p" ]; then
+            _lf_any=1
+        else
+            _lf_all=0
+        fi
+    done
+    [ "$_lf_any" = "1" ] || return 0
+    if [ "$_lf_all" = "1" ] && chsmack -a '_' "$@" 2>/dev/null; then
+        return 0
+    fi
     for _p in "$@"; do
         [ -e "$_p" ] || continue
         if ! chsmack -a '_' "$_p" 2>/dev/null; then
@@ -360,6 +373,33 @@ do_start() {
     label_floor "$BASE" "$BASE/ui" "$BASE/qml" "$BASE/bin" "$BASE/home" "$BASE/logs" "$BASE/logs/can" /run/ioniqapp \
         "$BASE/ui"/* "$BASE/bin"/* || true
 
+    # Start ioniqappd (:8787) and ioniqtermd (:8788) early so the backend is already listening
+    # and pre-warming its status snapshot in parallel while QML bind-mounts & AppHomeScreen start.
+    if [ ! -f "$PIDFILE" ] || ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+        pkill -x ioniqappd 2>/dev/null || true
+        MOCK_ARG=""
+        [ -f "$BASE/mock" ] && MOCK_ARG="--mock"
+        if command -v setsid >/dev/null 2>&1; then
+            setsid "$BASE/bin/ioniqappd" -p 8787 -c "$BASE/bin/ioniqapp-ctl.sh" $MOCK_ARG </dev/null >> "$LOG" 2>&1 &
+        else
+            nohup "$BASE/bin/ioniqappd" -p 8787 -c "$BASE/bin/ioniqapp-ctl.sh" $MOCK_ARG </dev/null >> "$LOG" 2>&1 &
+        fi
+        echo $! > "$PIDFILE"
+        log "started ioniqappd pid=$! mock=[$MOCK_ARG]"
+    fi
+    if [ -x "$BASE/bin/ioniqtermd" ]; then
+        if [ ! -f "$TERMPID" ] || ! kill -0 "$(cat "$TERMPID" 2>/dev/null)" 2>/dev/null; then
+            pkill -x ioniqtermd 2>/dev/null || true
+            if command -v setsid >/dev/null 2>&1; then
+                setsid "$BASE/bin/ioniqtermd" -p 8788 </dev/null >> "$LOG" 2>&1 &
+            else
+                nohup "$BASE/bin/ioniqtermd" -p 8788 </dev/null >> "$LOG" 2>&1 &
+            fi
+            echo $! > "$TERMPID"
+            log "started ioniqtermd pid=$!"
+        fi
+    fi
+
     has_ev_features && log "vehicle: electric features on" || log "vehicle: electric features off"
 
     for _a in "$BASE"/addons/*; do
@@ -491,37 +531,9 @@ do_start() {
         fi
     fi
 
-    # 1. Start ioniqappd (:8787)
-    if [ ! -f "$PIDFILE" ] || ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
-        pkill -x ioniqappd 2>/dev/null || true
-        MOCK_ARG=""
-        [ -f "$BASE/mock" ] && MOCK_ARG="--mock"
-        if command -v setsid >/dev/null 2>&1; then
-            setsid "$BASE/bin/ioniqappd" -p 8787 -c "$BASE/bin/ioniqapp-ctl.sh" $MOCK_ARG </dev/null >> "$LOG" 2>&1 &
-        else
-            nohup "$BASE/bin/ioniqappd" -p 8787 -c "$BASE/bin/ioniqapp-ctl.sh" $MOCK_ARG </dev/null >> "$LOG" 2>&1 &
-        fi
-        echo $! > "$PIDFILE"
-        log "started ioniqappd pid=$! mock=[$MOCK_ARG]"
-    fi
-
-    # 2. Start ioniqtermd (:8788)
-    if [ -x "$BASE/bin/ioniqtermd" ]; then
-        if [ ! -f "$TERMPID" ] || ! kill -0 "$(cat "$TERMPID" 2>/dev/null)" 2>/dev/null; then
-            pkill -x ioniqtermd 2>/dev/null || true
-            if command -v setsid >/dev/null 2>&1; then
-                setsid "$BASE/bin/ioniqtermd" -p 8788 </dev/null >> "$LOG" 2>&1 &
-            else
-                nohup "$BASE/bin/ioniqtermd" -p 8788 </dev/null >> "$LOG" 2>&1 &
-            fi
-            echo $! > "$TERMPID"
-            log "started ioniqtermd pid=$!"
-        fi
-    fi
-
     run_addons start
 
-    # 3. Start persistent Tier 1 background watchers if armed
+    # Start persistent Tier 1 background watchers if armed
     [ -f "$BASE/mock" ] && export IONIQAPP_MOCK=1
     [ -x "$BASE/bin/ioniq-ota.sh" ] && /bin/sh "$BASE/bin/ioniq-ota.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-starkey.sh" ] && /bin/sh "$BASE/bin/ioniq-starkey.sh" restart >/dev/null 2>&1 || true

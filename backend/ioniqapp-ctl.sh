@@ -9,10 +9,18 @@ export PATH
 
 ACTION=${1:-${IQ_ACTION:-status}}
 BASE=${IONIQAPP_BASE:-/rw_data/ioniqapp}
-if ! mkdir -p "$BASE" 2>/dev/null || [ ! -w "$BASE" ]; then
-    BASE=/tmp/ioniqapp-data
+if [ ! -d "$BASE" ]; then
     mkdir -p "$BASE" 2>/dev/null || true
 fi
+if [ ! -d "$BASE" ] || [ ! -w "$BASE" ]; then
+    BASE=/tmp/ioniqapp-data
+    [ -d "$BASE" ] || mkdir -p "$BASE" 2>/dev/null || true
+fi
+RUN_IQ=${IONIQAPP_RUNDIR:-/run/ioniqapp}
+if [ ! -d "$RUN_IQ" ]; then
+    mkdir -p "$RUN_IQ" 2>/dev/null || RUN_IQ=/tmp
+fi
+[ -w "$RUN_IQ" ] || RUN_IQ=/tmp
 SAVED_FILE="$BASE/wifi_saved.tsv"
 SETTINGS_FILE="$BASE/settings.conf"
 . "${0%/*}/ioniq-lang.sh"
@@ -30,17 +38,34 @@ log() {
 }
 
 jesc() {
-    printf '%s' "$1" | awk '
-        BEGIN { RS=""; ORS="" }
-        {
-            gsub(/\\/, "\\\\")
-            gsub(/"/, "\\\"")
-            gsub(/\r/, "")
-            gsub(/\t/, "\\t")
-            gsub(/\n/, "\\n")
-            printf "%s", $0
-        }
-    '
+    case "$1" in
+        *\\*|*\"*|*[[:cntrl:]]*)
+            printf '%s' "$1" | awk '
+                BEGIN { RS=""; ORS="" }
+                {
+                    gsub(/\\/, "\\\\")
+                    gsub(/"/, "\\\"")
+                    gsub(/\r/, "")
+                    gsub(/\t/, "\\t")
+                    gsub(/\n/, "\\n")
+                    printf "%s", $0
+                }
+            '
+            ;;
+        *)
+            printf '%s' "$1"
+            ;;
+    esac
+}
+
+jesc_var() {
+    eval "_jv_in=\$$1"
+    case "$_jv_in" in
+        *\\*|*\"*|*[[:cntrl:]]*)
+            _jv_out=$(jesc "$_jv_in")
+            eval "$1=\$_jv_out"
+            ;;
+    esac
 }
 
 wesc() {
@@ -87,7 +112,52 @@ unescape_ssid() {
 }
 
 first_wl() {
-    ls /sys/class/net 2>/dev/null | grep -E '^wl' | sed -n '1p'
+    for _fwl in /sys/class/net/wl*; do
+        [ -e "$_fwl" ] && { printf '%s\n' "${_fwl##*/}"; return 0; }
+    done
+    return 0
+}
+first_wl_into() {
+    eval "$1=''"
+    for _fwl in /sys/class/net/wl*; do
+        if [ -e "$_fwl" ]; then
+            _fwl_n=${_fwl##*/}
+            eval "$1=\$_fwl_n"
+            return 0
+        fi
+    done
+    return 0
+}
+freq_to_chan_into() {
+    _ftc=${1:-0}
+    _ftc_out=0
+    case "$_ftc" in ''|0|*[!0-9]*) _ftc_out=0 ;;
+        *)
+            if [ "$_ftc" -ge 2412 ] && [ "$_ftc" -le 2472 ]; then
+                _ftc_out=$(( (_ftc - 2407) / 5 ))
+            elif [ "$_ftc" -eq 2484 ]; then
+                _ftc_out=14
+            elif [ "$_ftc" -ge 5180 ] && [ "$_ftc" -le 5885 ]; then
+                _ftc_out=$(( (_ftc - 5000) / 5 ))
+            fi
+            ;;
+    esac
+    eval "$2=\$_ftc_out"
+}
+dbm_to_bars_into() {
+    _dtb=${1:-}
+    _dtb_out=0
+    case "$_dtb" in
+        ''|0) _dtb_out=0 ;;
+        -[0-9]*|[0-9]*)
+            if [ "$_dtb" -ge -55 ] 2>/dev/null; then _dtb_out=4
+            elif [ "$_dtb" -ge -67 ] 2>/dev/null; then _dtb_out=3
+            elif [ "$_dtb" -ge -78 ] 2>/dev/null; then _dtb_out=2
+            elif [ "$_dtb" -ge -88 ] 2>/dev/null; then _dtb_out=1
+            fi
+            ;;
+    esac
+    eval "$2=\$_dtb_out"
 }
 freq_to_chan() {
     f=$1
@@ -249,7 +319,9 @@ confirm_skip_enabled() {
 }
 
 confirm_is_bound() {
-    grep -qE ' /app/share/AppStandbyClock/(qml_eco3\.0|new_qml|qml_genesis)/Screen_AppStandbyClock_Confirm_Profile\.qml ' /proc/mounts 2>/dev/null
+    mounts_has_target "/app/share/AppStandbyClock/qml_eco3.0/Screen_AppStandbyClock_Confirm_Profile.qml" || \
+    mounts_has_target "/app/share/AppStandbyClock/new_qml/Screen_AppStandbyClock_Confirm_Profile.qml" || \
+    mounts_has_target "/app/share/AppStandbyClock/qml_genesis/Screen_AppStandbyClock_Confirm_Profile.qml"
 }
 
 fastboot_enabled() {
@@ -307,7 +379,104 @@ cmd_confirm_disable() {
 # ============================================================================
 BIN_DIR="$BASE/bin"
 LOG_DIR="$BASE/logs"
-mkdir -p "$LOG_DIR" "$LOG_DIR/can" 2>/dev/null || true
+if [ ! -d "$LOG_DIR/can" ]; then
+    mkdir -p "$LOG_DIR" "$LOG_DIR/can" 2>/dev/null || true
+fi
+
+_IQ_CR=$(printf '\r')
+PROC_MOUNTS=""
+PROC_MOUNTS_LOADED=0
+
+load_proc_mounts() {
+    PROC_MOUNTS=" "
+    if [ -r /proc/mounts ]; then
+        while IFS=' ' read -r _pm_dev _pm_mp _pm_rest; do
+            [ -n "${_pm_mp:-}" ] && PROC_MOUNTS="${PROC_MOUNTS}${_pm_mp} "
+        done < /proc/mounts
+    fi
+    PROC_MOUNTS_LOADED=1
+}
+
+mounts_has_target() {
+    [ "${PROC_MOUNTS_LOADED:-0}" = "1" ] || load_proc_mounts
+    case "$PROC_MOUNTS" in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+strip_ws_var() {
+    eval "_swv=\$$1"
+    _swv=${_swv%"$_IQ_CR"}
+    while :; do
+        case "$_swv" in ' '*|'	'*|"$_IQ_CR"*) _swv=${_swv#?} ;; *) break ;; esac
+    done
+    while :; do
+        case "$_swv" in *' '|*'	'|*"$_IQ_CR") _swv=${_swv%?} ;; *) break ;; esac
+    done
+    eval "$1=\$_swv"
+}
+
+read_first_line() {
+    _rfl=""
+    if [ -r "$1" ]; then
+        IFS= read -r _rfl < "$1" 2>/dev/null || true
+        _rfl=${_rfl%"$_IQ_CR"}
+    fi
+    eval "$2=\$_rfl"
+}
+
+read_token() {
+    _rtk=""
+    if [ -r "$1" ]; then
+        IFS= read -r _rtk < "$1" 2>/dev/null || true
+        strip_ws_var _rtk
+    fi
+    eval "$2=\$_rtk"
+}
+
+lower_ascii_into() {
+    _lai=$1
+    case "$_lai" in
+        *[A-Z]*) _lai=$(printf '%s' "$_lai" | tr 'A-Z' 'a-z') ;;
+    esac
+    eval "$2=\$_lai"
+}
+
+file_bytes_into() {
+    _fbi=0
+    if [ -f "$1" ]; then
+        _fbi=$(stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1" 2>/dev/null || { wc -c < "$1" 2>/dev/null | tr -d ' '; } || echo 0)
+        case "$_fbi" in ''|*[!0-9]*) _fbi=0 ;; esac
+    fi
+    eval "$2=\$_fbi"
+}
+
+pidfile_running() {
+    [ -r "$1" ] || return 1
+    read_token "$1" _pfr_p
+    case "$_pfr_p" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$_pfr_p" 2>/dev/null || return 1
+    if [ -r "/proc/$_pfr_p/cmdline" ]; then
+        grep -q "$2" "/proc/$_pfr_p/cmdline" 2>/dev/null || return 1
+    fi
+    return 0
+}
+
+autoheat_pid_running() {
+    [ -r "$1" ] || return 1
+    read_token "$1" _ahp
+    case "$_ahp" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$_ahp" 2>/dev/null || return 1
+    if [ -r "/proc/$_ahp/comm" ]; then
+        read_token "/proc/$_ahp/comm" _ahc
+        case "$_ahc" in CANService|ioniq-autoheat) return 0 ;; esac
+    fi
+    if [ -r "/proc/$_ahp/cmdline" ]; then
+        tr '\0' ' ' < "/proc/$_ahp/cmdline" 2>/dev/null | grep -qE '(CANService|ioniq-autoheat).*watch' || return 1
+    fi
+    return 0
+}
 
 helper_path() {
     if [ -x "$BIN_DIR/$1" ]; then
@@ -323,135 +492,463 @@ statusbar_enabled() {
 }
 
 statusbar_is_bound() {
-    grep -qE ' /app/share/Statusbar/qml_(eco3\.0|new2\.0|genesis)/main\.qml ' /proc/mounts 2>/dev/null
+    mounts_has_target "/app/share/Statusbar/qml_eco3.0/main.qml" || \
+    mounts_has_target "/app/share/Statusbar/qml_new2.0/main.qml" || \
+    mounts_has_target "/app/share/Statusbar/qml_genesis/main.qml"
 }
 
 evpanel_enabled() {
     [ ! -f "$BASE/no_evpanel" ]
 }
 
-evpanel_slot() {
-    _es="electricity"
+evpanel_slot_into() {
+    _es_v="electricity"
     if [ -s "$BASE/evpanel_slot" ]; then
-        _rd=$(tr -d '\r\n ' < "$BASE/evpanel_slot" 2>/dev/null)
-        case "$_rd" in electricity|compass|clock|ev) _es="$_rd" ;; esac
+        read_token "$BASE/evpanel_slot" _rd_es
+        case "$_rd_es" in electricity|compass|clock|ev) _es_v="$_rd_es" ;; esac
     fi
-    printf '%s' "$_es"
+    eval "$1=\$_es_v"
 }
 
-evpanel_is_bound() {
-    case "$(evpanel_slot)" in
-        compass) grep -qF ' /app/plugins/CompassWidget/qml/QHMI_CompassWidget_Main_AW.qml ' /proc/mounts 2>/dev/null ;;
-        clock)   grep -qF ' /app/plugins/ClockWidget/qml/QHMI_ClockWidget_ScreenMain_AW.qml ' /proc/mounts 2>/dev/null ;;
-        ev)      grep -qF ' /app/plugins/PHEVWidget/qml/main_AW.qml ' /proc/mounts 2>/dev/null ;;
-        *)       grep -qF ' /app/plugins/ElectricityUseWidget/qml/QHMI_PHEVWidget_ScreenMain_AW.qml ' /proc/mounts 2>/dev/null ;;
+evpanel_slot() {
+    evpanel_slot_into _es_out
+    printf '%s' "$_es_out"
+}
+
+evpanel_is_bound_for() {
+    case "$1" in
+        compass) mounts_has_target "/app/plugins/CompassWidget/qml/QHMI_CompassWidget_Main_AW.qml" ;;
+        clock)   mounts_has_target "/app/plugins/ClockWidget/qml/QHMI_ClockWidget_ScreenMain_AW.qml" ;;
+        ev)      mounts_has_target "/app/plugins/PHEVWidget/qml/main_AW.qml" ;;
+        *)       mounts_has_target "/app/plugins/ElectricityUseWidget/qml/QHMI_PHEVWidget_ScreenMain_AW.qml" ;;
     esac
 }
 
-emit_tier12_status_json() {
-    _h_pc=$(helper_path ioniq-precond.sh)
-    _h_ota=$(helper_path ioniq-ota.sh)
-    _h_sk=$(helper_path ioniq-starkey.sh)
-    _h_sli=$(helper_path ioniq-sli.sh)
-    _h_ah=$(helper_path ioniq-autoheat.sh)
-    _h_rc=$(helper_path ioniq-rclimate.sh)
-    _h_can=$(helper_path ioniq-canlog.sh)
+evpanel_is_bound() {
+    evpanel_slot_into _eib_s
+    evpanel_is_bound_for "$_eib_s"
+}
+
+# Single-pass settings.conf + cached AppHomeScreen args reader (0 forks in steady state)
+fast_read_settings_and_vehicle() {
+    CUR_LANG="en"
+    VEHICLE_SETTING="auto"
+    if [ -r "$SETTINGS_FILE" ]; then
+        while IFS='=' read -r _sk _sv || [ -n "${_sk:-}" ]; do
+            strip_ws_var _sk
+            strip_ws_var _sv
+            case "$_sk" in
+                LANG)
+                    is_lang "$_sv" && CUR_LANG="$_sv"
+                    ;;
+                VEHICLE)
+                    case "$_sv" in ev|other) VEHICLE_SETTING="$_sv" ;; *) VEHICLE_SETTING="auto" ;; esac
+                    ;;
+            esac
+        done < "$SETTINGS_FILE"
+    fi
+
+    VEH_PITCH=""
+    _et_live=""
+    _arg_cache="$RUN_IQ/home_args.cache"
+    _cached_pid=""
+    if [ -r "$_arg_cache" ]; then
+        read_first_line "$_arg_cache" _ac_line
+        set -- $_ac_line
+        _cached_pid=${1:-}
+        if [ -n "$_cached_pid" ] && [ -d "/proc/$_cached_pid" ]; then
+            _et_live=${2:-}
+            [ "$_et_live" = "-" ] && _et_live=""
+            VEH_PITCH=${3:-}
+            [ "$VEH_PITCH" = "-" ] && VEH_PITCH=""
+        else
+            _cached_pid=""
+        fi
+    fi
+    if [ -z "$_cached_pid" ]; then
+        _hp=$(pidof AppHomeScreen ApplicationManager 2>/dev/null || echo "")
+        set -- $_hp
+        _p1=${1:-}
+        if [ -n "$_p1" ] && [ -r "/proc/$_p1/cmdline" ]; then
+            for _hp_i in $_hp; do
+                [ -r "/proc/$_hp_i/cmdline" ] || continue
+                for _la_tok in $(tr '\0' '\n' < "/proc/$_hp_i/cmdline" 2>/dev/null); do
+                    case "$_la_tok" in
+                        -et:[0-9]*) [ -z "$_et_live" ] && _et_live=${_la_tok#-et:} ;;
+                        -pitch:[0-9]*) [ -z "$VEH_PITCH" ] && VEH_PITCH=${_la_tok#-pitch:} ;;
+                    esac
+                done
+                [ -n "$_et_live" ] && [ -n "$VEH_PITCH" ] && break
+            done
+            printf '%s %s %s\n' "$_p1" "${_et_live:--}" "${VEH_PITCH:--}" > "$_arg_cache" 2>/dev/null || true
+        fi
+    fi
+    case "$_et_live" in *[!0-9]*) _et_live="" ;; esac
+    read_token "$BASE/vehicle_et" _et_seen
+    case "$_et_seen" in *[!0-9]*) _et_seen="" ;; esac
+    if [ -n "$_et_live" ] && [ "$_et_live" != "$_et_seen" ]; then
+        printf '%s\n' "$_et_live" > "$BASE/vehicle_et" 2>/dev/null || true
+        chmod 644 "$BASE/vehicle_et" 2>/dev/null || true
+        chsmack -a '_' "$BASE/vehicle_et" 2>/dev/null || true
+    fi
+    _et_eff=${_et_live:-$_et_seen}
+    case "$_et_eff" in
+        '')    VEHICLE_TYPE=unknown ;;
+        8)     VEHICLE_TYPE=ev ;;
+        0)     VEHICLE_TYPE=combustion ;;
+        16|24) VEHICLE_TYPE=hybrid ;;
+        *)     VEHICLE_TYPE=other ;;
+    esac
+    case "$VEHICLE_SETTING:$VEHICLE_TYPE" in
+        ev:*|auto:ev|auto:unknown) VEHICLE_EV=true ;;
+        *)                         VEHICLE_EV=false ;;
+    esac
+}
+
+ah_clamp_into() {
+    _aci=${1:-0}
+    case "$_aci" in
+        -[0-9]|-[0-9][0-9]|[0-9]|[0-9][0-9]) ;;
+        +[0-9]|+[0-9][0-9]) _aci=${_aci#+} ;;
+        *) _aci=${2:-0} ;;
+    esac
+    [ "$_aci" -lt -25 ] && _aci=-25
+    [ "$_aci" -gt 25 ] && _aci=25
+    eval "$3=\$_aci"
+}
+
+fast_build_autoheat_json() {
+    _ah_drv="off"; _ah_wheel="off"; _ah_pas="off"; _ah_rl="off"; _ah_rr="off"; _ah_do="off"
+    _ah_dt1=10; _ah_dt2=5; _ah_dt3=0
+    _ah_pt1=10; _ah_pt2=5; _ah_pt3=0
+    _ah_lt1=10; _ah_lt2=5; _ah_lt3=0
+    _ah_rt1=10; _ah_rt2=5; _ah_rt3=0
+    _ah_tw=10
+    _hd1=0; _hd2=0; _hd3=0
+    _hp1=0; _hp2=0; _hp3=0
+    _hl1=0; _hl2=0; _hl3=0
+    _hr1=0; _hr2=0; _hr3=0
+    if [ -r "$BASE/autoheat.conf" ]; then
+        while IFS='=' read -r _ak _av || [ -n "${_ak:-}" ]; do
+            strip_ws_var _ak
+            strip_ws_var _av
+            case "$_ak" in
+                ''|'#'*) ;;
+                drv)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in auto|on|1) _ah_drv="auto" ;; *) _ah_drv="off" ;; esac ;;
+                wheel)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in auto|on|1) _ah_wheel="auto" ;; *) _ah_wheel="off" ;; esac ;;
+                pas)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in door|occ) _ah_pas="door" ;; always|auto|1) _ah_pas="always" ;; *) _ah_pas="off" ;; esac ;;
+                rl)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in door|occ) _ah_rl="door" ;; always|auto|1) _ah_rl="always" ;; *) _ah_rl="off" ;; esac ;;
+                rr)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in door|occ) _ah_rr="door" ;; always|auto|1) _ah_rr="always" ;; *) _ah_rr="off" ;; esac ;;
+                driver_only)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in solo|auto|door|on|1) _ah_do="solo" ;; *) _ah_do="off" ;; esac ;;
+                t_lvl1)
+                    ah_clamp_into "$_av" 10 _tv
+                    [ "$_hd1" = 0 ] && _ah_dt1=$_tv
+                    [ "$_hp1" = 0 ] && _ah_pt1=$_tv
+                    [ "$_hl1" = 0 ] && _ah_lt1=$_tv
+                    [ "$_hr1" = 0 ] && _ah_rt1=$_tv ;;
+                t_lvl2)
+                    ah_clamp_into "$_av" 5 _tv
+                    [ "$_hd2" = 0 ] && _ah_dt2=$_tv
+                    [ "$_hp2" = 0 ] && _ah_pt2=$_tv
+                    [ "$_hl2" = 0 ] && _ah_lt2=$_tv
+                    [ "$_hr2" = 0 ] && _ah_rt2=$_tv ;;
+                t_lvl3)
+                    ah_clamp_into "$_av" 0 _tv
+                    [ "$_hd3" = 0 ] && _ah_dt3=$_tv
+                    [ "$_hp3" = 0 ] && _ah_pt3=$_tv
+                    [ "$_hl3" = 0 ] && _ah_lt3=$_tv
+                    [ "$_hr3" = 0 ] && _ah_rt3=$_tv ;;
+                drv_t1) ah_clamp_into "$_av" 10 _ah_dt1; _hd1=1 ;;
+                drv_t2) ah_clamp_into "$_av" 5  _ah_dt2; _hd2=1 ;;
+                drv_t3) ah_clamp_into "$_av" 0  _ah_dt3; _hd3=1 ;;
+                pas_t1) ah_clamp_into "$_av" 10 _ah_pt1; _hp1=1 ;;
+                pas_t2) ah_clamp_into "$_av" 5  _ah_pt2; _hp2=1 ;;
+                pas_t3) ah_clamp_into "$_av" 0  _ah_pt3; _hp3=1 ;;
+                rl_t1)  ah_clamp_into "$_av" 10 _ah_lt1; _hl1=1 ;;
+                rl_t2)  ah_clamp_into "$_av" 5  _ah_lt2; _hl2=1 ;;
+                rl_t3)  ah_clamp_into "$_av" 0  _ah_lt3; _hl3=1 ;;
+                rr_t1)  ah_clamp_into "$_av" 10 _ah_rt1; _hr1=1 ;;
+                rr_t2)  ah_clamp_into "$_av" 5  _ah_rt2; _hr2=1 ;;
+                rr_t3)  ah_clamp_into "$_av" 0  _ah_rt3; _hr3=1 ;;
+                t_wheel) ah_clamp_into "$_av" 10 _ah_tw ;;
+            esac
+        done < "$BASE/autoheat.conf"
+    fi
+    [ "$_ah_dt2" -gt "$_ah_dt1" ] && _ah_dt2=$_ah_dt1
+    [ "$_ah_dt3" -gt "$_ah_dt2" ] && _ah_dt3=$_ah_dt2
+    [ "$_ah_pt2" -gt "$_ah_pt1" ] && _ah_pt2=$_ah_pt1
+    [ "$_ah_pt3" -gt "$_ah_pt2" ] && _ah_pt3=$_ah_pt2
+    [ "$_ah_lt2" -gt "$_ah_lt1" ] && _ah_lt2=$_ah_lt1
+    [ "$_ah_lt3" -gt "$_ah_lt2" ] && _ah_lt3=$_ah_lt2
+    [ "$_ah_rt2" -gt "$_ah_rt1" ] && _ah_rt2=$_ah_rt1
+    [ "$_ah_rt3" -gt "$_ah_rt2" ] && _ah_rt3=$_ah_rt2
+
+    _ah_en=false
+    if [ "$_ah_drv" != "off" ] || [ "$_ah_wheel" != "off" ] || \
+       [ "$_ah_pas" != "off" ] || [ "$_ah_rl" != "off" ] || [ "$_ah_rr" != "off" ] || \
+       [ "$_ah_do" != "off" ]; then
+        _ah_en=true
+    fi
+    _ah_w=false
+    autoheat_pid_running "$RUN_IQ/autoheat.pgid" && _ah_w=true
+    _ah_le="none"
+    if [ -r "$LOG_DIR/autoheat.last" ]; then
+        read_first_line "$LOG_DIR/autoheat.last" _ah_le_raw
+        [ -n "$_ah_le_raw" ] && _ah_le="$_ah_le_raw"
+    fi
+    jesc_var _ah_le
+    AH_JSON=$(printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"drv_t1":%d,"drv_t2":%d,"drv_t3":%d,"pas_t1":%d,"pas_t2":%d,"pas_t3":%d,"rl_t1":%d,"rl_t2":%d,"rl_t3":%d,"rr_t1":%d,"rr_t2":%d,"rr_t3":%d,"t_wheel":%d,"last_event":"%s"}' \
+        "$_ah_en" "$_ah_w" "$_ah_drv" "$_ah_wheel" "$_ah_pas" "$_ah_rl" "$_ah_rr" "$_ah_do" \
+        "$_ah_dt1" "$_ah_dt2" "$_ah_dt3" \
+        "$_ah_dt1" "$_ah_dt2" "$_ah_dt3" \
+        "$_ah_pt1" "$_ah_pt2" "$_ah_pt3" \
+        "$_ah_lt1" "$_ah_lt2" "$_ah_lt3" \
+        "$_ah_rt1" "$_ah_rt2" "$_ah_rt3" \
+        "$_ah_tw" "$_ah_le")
+}
+
+fast_ota_last_check_into() {
+    if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+        eval "$1='2026-12-20 08:15:00'"
+        return
+    fi
+    _dml="/log_data/AppUpgrade/fota/DMClient.log"
+    if [ ! -r "$_dml" ]; then
+        eval "$1='none'"
+        return
+    fi
+    _ocache="$RUN_IQ/ota.last_cache"
+    _dstat=$(stat -c '%s:%Y' "$_dml" 2>/dev/null || echo "")
+    if [ -n "$_dstat" ] && [ -r "$_ocache" ]; then
+        read_first_line "$_ocache" _oc_line
+        case "$_oc_line" in
+            "$_dstat "*)
+                _oc_val=${_oc_line#"$_dstat "}
+                eval "$1=\$_oc_val"
+                return
+                ;;
+        esac
+    fi
+    _ot=$(grep -a 'Start Device Init' "$_dml" 2>/dev/null | tail -n 1 | \
+        sed -n 's/^\[\([0-9][0-9]\)-\([0-9][0-9]\)-\([0-9][0-9]\) \([0-9:]*\):[0-9]*\].*/20\3-\2-\1 \4/p')
+    _ot=${_ot:-none}
+    [ -n "$_dstat" ] && printf '%s %s\n' "$_dstat" "$_ot" > "$_ocache" 2>/dev/null || true
+    eval "$1=\$_ot"
+}
+
+fast_bootlogo_usb_into() {
+    eval "$1=''"
+    if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+        _h_bl=$(helper_path ioniq-bootlogo.sh)
+        if [ -x "$_h_bl" ]; then
+            _bu=$(/bin/sh "$_h_bl" usb_find 2>/dev/null || echo "")
+            eval "$1=\$_bu"
+        fi
+        return
+    fi
+    [ "${PROC_MOUNTS_LOADED:-0}" = "1" ] || load_proc_mounts
+    case "$PROC_MOUNTS" in
+        *" /media/usb"*|*" /run/media"*|*" /mnt/usb"*) ;;
+        *) return ;;
+    esac
+    _ucache="$RUN_IQ/bootlogo.usb_cache"
+    _ukey=""
+    for _um in $PROC_MOUNTS; do
+        case "$_um" in
+            /media/usb*|/run/media*|/mnt/usb*)
+                _umt=$(stat -c '%Y' "$_um" 2>/dev/null || echo 0)
+                _ukey="${_ukey}${_um}:${_umt};"
+                ;;
+        esac
+    done
+    if [ -n "$_ukey" ] && [ -r "$_ucache" ]; then
+        read_first_line "$_ucache" _uc_line
+        case "$_uc_line" in
+            "$_ukey "*)
+                _uc_val=${_uc_line#"$_ukey "}
+                [ "$_uc_val" = "-" ] && _uc_val=""
+                eval "$1=\$_uc_val"
+                return
+                ;;
+        esac
+    fi
     _h_bl=$(helper_path ioniq-bootlogo.sh)
-    _h_fb=$(helper_path ioniq-fastboot.sh)
+    _bu=""
+    [ -x "$_h_bl" ] && _bu=$(/bin/sh "$_h_bl" usb_find 2>/dev/null || echo "")
+    [ -n "$_ukey" ] && printf '%s %s\n' "$_ukey" "${_bu:--}" > "$_ucache" 2>/dev/null || true
+    eval "$1=\$_bu"
+}
+
+build_tier12_status_json() {
+    [ "${PROC_MOUNTS_LOADED:-0}" = "1" ] || load_proc_mounts
+    fast_read_settings_and_vehicle
 
     pc_run=false; pc_el=0
-    if [ -x "$_h_pc" ]; then
-        [ "$(/bin/sh "$_h_pc" state 2>/dev/null)" = "on" ] && pc_run=true
-        pc_el=$(/bin/sh "$_h_pc" elapsed 2>/dev/null || echo 0)
-        case "$pc_el" in ''|*[!0-9]*) pc_el=0 ;; esac
+    if pidfile_running "$RUN_IQ/precond.pid" "ioniq-precond"; then
+        pc_run=true
+        read_token "$RUN_IQ/precond.ts" _pc_t0
+        case "$_pc_t0" in
+            ''|*[!0-9]*) pc_el=0 ;;
+            *)
+                _pc_now=$(date +%s 2>/dev/null || echo 0)
+                pc_el=$((_pc_now - _pc_t0))
+                [ "$pc_el" -lt 0 ] && pc_el=0
+                [ "$pc_el" -gt 1800 ] && pc_el=1800
+                ;;
+        esac
     fi
 
-    ota_en=false; ota_w=false; ota_cl="unknown"; ota_last="none"
-    if [ -x "$_h_ota" ]; then
-        [ "$(/bin/sh "$_h_ota" state 2>/dev/null)" = "on" ] && ota_en=true
-        [ "$(/bin/sh "$_h_ota" watcher_state 2>/dev/null)" = "running" ] && ota_w=true
-        ota_cl=$(/bin/sh "$_h_ota" client_state 2>/dev/null || echo "unknown")
-        ota_last=$(/bin/sh "$_h_ota" last_check 2>/dev/null || echo "none")
+    ota_en=false; [ -f "$BASE/ota_block" ] && ota_en=true
+    ota_w=false; pidfile_running "$RUN_IQ/ota.pgid" "ioniq-ota" && ota_w=true
+    ota_cl="unknown"
+    if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+        [ "$ota_en" = "true" ] && ota_cl="offline" || ota_cl="online"
+    elif [ -r /update/offline_status ]; then
+        read_first_line /update/offline_status _ota_st
+        case "$_ota_st" in
+            *1*) ota_cl="offline" ;;
+            *0*) ota_cl="online" ;;
+        esac
+    fi
+    fast_ota_last_check_into ota_last
+
+    sk_mode="off"
+    if [ -r "$BASE/starkey_mode" ]; then
+        read_token "$BASE/starkey_mode" _skm
+        [ "$_skm" = "precond" ] && [ "$VEHICLE_EV" != "true" ] && _skm="off"
+        case "$_skm" in control|carplay|precond|sli|script) sk_mode="$_skm" ;; esac
+    fi
+    sk_wheel="off"
+    if [ -r "$BASE/wheelkey_mode" ]; then
+        read_token "$BASE/wheelkey_mode" _skw
+        [ "$_skw" = "precond" ] && [ "$VEHICLE_EV" != "true" ] && _skw="off"
+        case "$_skw" in control|carplay|precond|sli|script) sk_wheel="$_skw" ;; esac
+    fi
+    sk_w=false; pidfile_running "$RUN_IQ/starkey.pgid" "ioniq-starkey" && sk_w=true
+
+    sli_mode="off"
+    if [ -r "$BASE/sli_mode" ]; then
+        read_token "$BASE/sli_mode" _slim
+        case "$_slim" in
+            oem) sli_mode="oem" ;;
+            mute2s) sli_mode="mute2s" ;;
+            can|can4ae) sli_mode="can4ae" ;;
+        esac
+    fi
+    sli_w=false; pidfile_running "$RUN_IQ/sli.pgid" "ioniq-sli" && sli_w=true
+    sli_last="none"
+    if [ -r "$RUN_IQ/sli.last" ]; then
+        read_first_line "$RUN_IQ/sli.last" _slil
+        [ -n "$_slil" ] && sli_last="$_slil"
     fi
 
-    sk_mode="off"; sk_wheel="off"; sk_w=false
-    if [ -x "$_h_sk" ]; then
-        sk_mode=$(/bin/sh "$_h_sk" state 2>/dev/null || echo "off")
-        sk_wheel=$(/bin/sh "$_h_sk" wheel_state 2>/dev/null || echo "off")
-        [ "$(/bin/sh "$_h_sk" watcher_state 2>/dev/null)" = "running" ] && sk_w=true
-    fi
+    fast_build_autoheat_json
 
-    sli_mode="off"; sli_w=false; sli_last="none"
-    if [ -x "$_h_sli" ]; then
-        sli_mode=$(/bin/sh "$_h_sli" state 2>/dev/null || echo "off")
-        [ "$(/bin/sh "$_h_sli" watcher_state 2>/dev/null)" = "running" ] && sli_w=true
-        sli_last=$(/bin/sh "$_h_sli" last_event 2>/dev/null || echo "none")
+    rc_seats="off"
+    if [ -r "$BASE/rclimate_seats" ]; then
+        read_token "$BASE/rclimate_seats" _rcs
+        case "$_rcs" in 6|7|8) rc_seats="$_rcs" ;; esac
     fi
-
-    ah_json='{"enabled":false,"watcher":false,"drv":"off","wheel":"off","pas":"off","rl":"off","rr":"off","driver_only":"off","t_lvl1":10,"t_lvl2":5,"t_lvl3":0,"t_wheel":10,"drv_t1":10,"drv_t2":5,"drv_t3":0,"pas_t1":10,"pas_t2":5,"pas_t3":0,"rl_t1":10,"rl_t2":5,"rl_t3":0,"rr_t1":10,"rr_t2":5,"rr_t3":0,"last_event":"none"}'
-    if [ -x "$_h_ah" ]; then
-        _ah_out=$(/bin/sh "$_h_ah" json 2>/dev/null || echo "")
-        case "$_ah_out" in '{'*'}') ah_json="$_ah_out" ;; esac
+    rc_ext="0"
+    if [ -r "$BASE/rclimate_extend" ]; then
+        read_token "$BASE/rclimate_extend" _rce
+        case "$_rce" in 1|2) rc_ext="$_rce" ;; esac
     fi
-
-    rc_seats="off"; rc_ext="0"; rc_log=false; rc_w=false
-    if [ -x "$_h_rc" ]; then
-        rc_seats=$(/bin/sh "$_h_rc" seatstate 2>/dev/null || echo "off")
-        rc_ext=$(/bin/sh "$_h_rc" extendstate 2>/dev/null || echo "0")
-        [ "$(/bin/sh "$_h_rc" logstate 2>/dev/null)" = "on" ] && rc_log=true
-        [ "$(/bin/sh "$_h_rc" watcher_state 2>/dev/null)" = "running" ] && rc_w=true
-    fi
+    rc_log=false; [ -f "$BASE/rclimate_log" ] && rc_log=true
+    rc_w=false; pidfile_running "$RUN_IQ/rclimate.pgid" "ioniq-rclimate" && rc_w=true
 
     sb_en=false; statusbar_enabled && sb_en=true
     sb_bd=false; statusbar_is_bound && sb_bd=true
 
     ep_en=false; evpanel_enabled && ep_en=true
-    ep_bd=false; evpanel_is_bound && ep_bd=true
-    ep_sl=$(evpanel_slot)
+    evpanel_slot_into ep_sl
+    ep_bd=false; evpanel_is_bound_for "$ep_sl" && ep_bd=true
     if [ "${IONIQAPP_MOCK:-0}" = "1" ] && [ "$ep_en" = "true" ]; then
         ep_bd=true
     fi
 
-    detect_vehicle
-
     can_run=false; can_file=""; can_lines=0; can_size=0
-    if [ -x "$_h_can" ]; then
-        [ "$(/bin/sh "$_h_can" state 2>/dev/null)" = "on" ] && can_run=true
-        can_file=$(/bin/sh "$_h_can" file 2>/dev/null || echo "")
-        can_lines=$(/bin/sh "$_h_can" lines 2>/dev/null || echo 0)
-        can_size=$(/bin/sh "$_h_can" size 2>/dev/null || echo 0)
-        case "$can_lines" in ''|*[!0-9]*) can_lines=0 ;; esac
-        case "$can_size" in ''|*[!0-9]*) can_size=0 ;; esac
+    pidfile_running "$RUN_IQ/canlog.pid" "ioniq-canlog" && can_run=true
+    if [ -r "$RUN_IQ/canlog.cur" ]; then
+        read_first_line "$RUN_IQ/canlog.cur" _can_c
+        if [ -n "$_can_c" ] && [ -f "$_can_c" ]; then
+            can_file="can/${_can_c##*/}"
+            file_bytes_into "$_can_c" can_size
+            if [ -r "$RUN_IQ/canlog.lines" ]; then
+                read_token "$RUN_IQ/canlog.lines" can_lines
+            else
+                can_lines=$(wc -l < "$_can_c" 2>/dev/null | tr -d ' ' || echo 0)
+            fi
+            case "$can_lines" in ''|*[!0-9]*) can_lines=0 ;; esac
+        fi
     fi
 
-    bl_preset="stock"; bl_mnt=false; bl_cache=0; bl_usb=""
-    if [ -x "$_h_bl" ]; then
-        bl_preset=$(/bin/sh "$_h_bl" state 2>/dev/null || echo "stock")
-        [ "$(/bin/sh "$_h_bl" mounted 2>/dev/null)" = "1" ] && bl_mnt=true
-        bl_cache=$(/bin/sh "$_h_bl" cached_size 2>/dev/null || echo 0)
-        case "$bl_cache" in ''|*[!0-9]*) bl_cache=0 ;; esac
-        bl_usb=$(/bin/sh "$_h_bl" usb_find 2>/dev/null || echo "")
+    bl_preset="stock"
+    if [ -r "$BASE/boot_logo" ]; then
+        read_token "$BASE/boot_logo" _blv
+        case "$_blv" in
+            stock|hyundaiENew) bl_preset="stock" ;;
+            hyundaiN|hyundaiE|hyundaiNew|genesis|genesisN|kiaN|kiaE|usb) bl_preset="$_blv" ;;
+        esac
     fi
+    bl_mnt=false
+    if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+        [ "$bl_preset" != "stock" ] && bl_mnt=true
+    else
+        mounts_has_target "/app/bin/hyundaiENew.mp4" && bl_mnt=true
+    fi
+    file_bytes_into "$BASE/custom_boot.mp4" bl_cache
+    fast_bootlogo_usb_into bl_usb
 
     fb_en=false; fastboot_enabled && fb_en=true
     fb_act=false
-    if [ -x "$_h_fb" ]; then
-        [ "$(/bin/sh "$_h_fb" active 2>/dev/null)" = "true" ] && fb_act=true
+    if [ -f /run/om_navlate.held ] || mounts_has_target "/navi/Bin/AppNavi.sign"; then
+        fb_act=true
     fi
 
-    printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"elapsed_s":%d,"max_s":1800},"fastboot":{"enabled":%s,"active":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"starkey":{"mode":"%s","wheel_mode":"%s","watcher":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
-        "$VEHICLE_SETTING" "$VEHICLE_TYPE" "$VEHICLE_EV" "$(launch_arg pitch)" \
+    jesc_var ota_cl
+    jesc_var ota_last
+    jesc_var sk_mode
+    jesc_var sk_wheel
+    jesc_var sli_mode
+    jesc_var sli_last
+    jesc_var rc_seats
+    jesc_var rc_ext
+    jesc_var ep_sl
+    jesc_var can_file
+    jesc_var bl_preset
+    jesc_var bl_usb
+
+    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"elapsed_s":%d,"max_s":1800},"fastboot":{"enabled":%s,"active":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"starkey":{"mode":"%s","wheel_mode":"%s","watcher":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
+        "$VEHICLE_SETTING" "$VEHICLE_TYPE" "$VEHICLE_EV" "$VEH_PITCH" \
         "$pc_run" "$pc_el" \
         "$fb_en" "$fb_act" \
-        "$ota_en" "$ota_w" "$(jesc "$ota_cl")" "$(jesc "$ota_last")" \
-        "$(jesc "$sk_mode")" "$(jesc "$sk_wheel")" "$sk_w" \
-        "$(jesc "$sli_mode")" "$sli_w" "$(jesc "$sli_last")" \
-        "$ah_json" \
-        "$(jesc "$rc_seats")" "$(jesc "$rc_ext")" "$rc_log" "$rc_w" \
+        "$ota_en" "$ota_w" "$ota_cl" "$ota_last" \
+        "$sk_mode" "$sk_wheel" "$sk_w" \
+        "$sli_mode" "$sli_w" "$sli_last" \
+        "$AH_JSON" \
+        "$rc_seats" "$rc_ext" "$rc_log" "$rc_w" \
         "$sb_en" "$sb_bd" \
-        "$ep_en" "$ep_bd" "$(jesc "$ep_sl")" \
-        "$can_run" "$(jesc "$can_file")" "$can_lines" "$can_size" \
-        "$(jesc "$bl_preset")" "$bl_mnt" "$bl_cache" "$(jesc "$bl_usb")"
+        "$ep_en" "$ep_bd" "$ep_sl" \
+        "$can_run" "$can_file" "$can_lines" "$can_size" \
+        "$bl_preset" "$bl_mnt" "$bl_cache" "$bl_usb")
+}
+
+emit_tier12_status_json() {
+    build_tier12_status_json
+    printf '%s' "$T12_JSON"
 }
 
 run_bg() {
@@ -1920,14 +2417,186 @@ mock_save() {
     } > "$MOCK_STATE"
 }
 
+# Zero-fork reader for all CarPlay config options (sets CP_WMODE, CP_EVPACK, CP_EVPLUG, CP_ULTRA, CP_USTYLE, CP_DOCK, CP_CORNERS)
+fast_read_carplay_settings() {
+    CP_WMODE="both"
+    CP_EVPACK="auto"
+    CP_EVPLUG="auto"
+    CP_ULTRA="off"
+    CP_USTYLE="classic"
+    CP_DOCK="auto"
+    CP_CORNERS="rounded"
+
+    if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+        if [ -r "$BASE/mock_cp_mode" ]; then
+            read_token "$BASE/mock_cp_mode" _mcm
+            lower_ascii_into "$_mcm" _mcm
+            case "$_mcm" in aa|android*) CP_WMODE="aa" ;; carplay|cp) CP_WMODE="carplay" ;; esac
+        fi
+        if [ -r "$BASE/mock_ev_pack" ]; then
+            read_token "$BASE/mock_ev_pack" _mep
+            lower_ascii_into "$_mep" _mep
+            case "$_mep" in
+                off|0|false|no) CP_EVPACK="off" ;;
+                42|42.0) CP_EVPACK="42.0" ;; 49|49.0) CP_EVPACK="49.0" ;;
+                53|53.0) CP_EVPACK="53.0" ;; 58|58.0) CP_EVPACK="58.0" ;;
+                64|64.0) CP_EVPACK="64.0" ;; 72.6) CP_EVPACK="72.6" ;;
+                77.4) CP_EVPACK="77.4" ;; 84|84.0) CP_EVPACK="84.0" ;;
+            esac
+        fi
+        if [ -r "$BASE/mock_ev_plug" ]; then
+            read_token "$BASE/mock_ev_plug" _mel
+            lower_ascii_into "$_mel" _mel
+            case "$_mel" in
+                *teslasupercharger*|*nacs*) CP_EVPLUG="nacs" ;;
+                *combo1*|*ccs1*) CP_EVPLUG="ccs1" ;;
+                *chademo*) CP_EVPLUG="chademo" ;;
+                *combo2*|*ccs2*) CP_EVPLUG="ccs2" ;;
+            esac
+        fi
+        if [ -r "$BASE/mock_cp_ultra" ]; then
+            read_token "$BASE/mock_cp_ultra" _mcu
+            case "$_mcu" in off|read|temp|all) CP_ULTRA="$_mcu" ;; esac
+        fi
+        if [ -r "$BASE/mock_cp_ultra_style" ]; then
+            read_token "$BASE/mock_cp_ultra_style" _mcs
+            case "$_mcs" in classic|apps|ultra) CP_USTYLE="$_mcs" ;; esac
+        fi
+        if [ -r "$BASE/mock_cp_dock" ]; then
+            read_token "$BASE/mock_cp_dock" _mcd
+            case "$_mcd" in auto|bottom|side) CP_DOCK="$_mcd" ;; esac
+        fi
+        if [ -r "$BASE/mock_cp_corners" ]; then
+            read_token "$BASE/mock_cp_corners" _mcc
+            case "$_mcc" in rounded|square) CP_CORNERS="$_mcc" ;; esac
+        fi
+        return
+    fi
+
+    _m_val=""
+    if [ -r /rw_data/om/iap2/mode.conf ]; then
+        while IFS='=' read -r _mk _mv || [ -n "${_mk:-}" ]; do
+            strip_ws_var _mk
+            if [ "$_mk" = "mode" ]; then
+                strip_ws_var _mv
+                _m_val="$_mv"
+                break
+            fi
+        done < /rw_data/om/iap2/mode.conf
+    fi
+    if [ -z "$_m_val" ] && [ -r "$IAP2_RUN/mode" ]; then
+        read_token "$IAP2_RUN/mode" _m_val
+    fi
+    lower_ascii_into "$_m_val" _m_val
+    case "$_m_val" in
+        aa|android*) CP_WMODE="aa" ;;
+        carplay|cp)  CP_WMODE="carplay" ;;
+        *)           CP_WMODE="both" ;;
+    esac
+
+    _ev_flag=""
+    _ev_bk=""
+    _ev_pl=""
+    if [ -r /rw_data/om/iap2/extra.conf ]; then
+        while IFS='=' read -r _ek _evv || [ -n "${_ek:-}" ]; do
+            strip_ws_var _ek
+            case "$_ek" in
+                ev)             strip_ws_var _evv; _ev_flag="$_evv" ;;
+                ev_battery_kwh) strip_ws_var _evv; _ev_bk="$_evv" ;;
+                ev_plugs)       strip_ws_var _evv; _ev_pl="$_evv" ;;
+            esac
+        done < /rw_data/om/iap2/extra.conf
+    fi
+    lower_ascii_into "$_ev_flag" _ev_flag
+    case "$_ev_flag" in
+        0|false|off|no) CP_EVPACK="off" ;;
+        *)
+            if [ -n "$_ev_bk" ]; then
+                lower_ascii_into "$_ev_bk" _ev_bkl
+                case "$_ev_bkl" in
+                    ''|auto|default) CP_EVPACK="auto" ;;
+                    off|0|false|no)  CP_EVPACK="off" ;;
+                    42|42.0)         CP_EVPACK="42.0" ;;
+                    49|49.0)         CP_EVPACK="49.0" ;;
+                    53|53.0)         CP_EVPACK="53.0" ;;
+                    58|58.0)         CP_EVPACK="58.0" ;;
+                    64|64.0)         CP_EVPACK="64.0" ;;
+                    72.6)            CP_EVPACK="72.6" ;;
+                    77.4)            CP_EVPACK="77.4" ;;
+                    84|84.0)         CP_EVPACK="84.0" ;;
+                    *)               CP_EVPACK="$_ev_bk" ;;
+                esac
+            elif [ -f /rw_data/om/iap2/no_aa_ev ]; then
+                CP_EVPACK="off"
+            fi
+            ;;
+    esac
+    if [ -n "$_ev_pl" ]; then
+        lower_ascii_into "$_ev_pl" _ev_pll
+        case "$_ev_pll" in
+            *teslasupercharger*|*nacs*) CP_EVPLUG="nacs" ;;
+            *combo1*|*ccs1*)            CP_EVPLUG="ccs1" ;;
+            *chademo*)                  CP_EVPLUG="chademo" ;;
+            *combo2*|*ccs2*)            CP_EVPLUG="ccs2" ;;
+        esac
+    fi
+
+    if [ -f /rw_data/om/iap2/vs_listen ]; then
+        read_token /rw_data/om/iap2/vs_cmd _vc_v
+        case "$_vc_v" in
+            all)  CP_ULTRA="all" ;;
+            temp) CP_ULTRA="temp" ;;
+            *)    CP_ULTRA="read" ;;
+        esac
+    fi
+    if [ -f /rw_data/om/iap2/vs_apps ] && [ ! -f /rw_data/om/iap2/vs_classic ]; then
+        CP_USTYLE="apps"
+    elif [ -f /rw_data/om/iap2/vs_ultra ] && [ ! -f /rw_data/om/iap2/vs_classic ]; then
+        CP_USTYLE="ultra"
+    fi
+    if [ -s /rw_data/om/iap2/dock.conf ]; then
+        read_token /rw_data/om/iap2/dock.conf _dv_v
+        case "$_dv_v" in
+            1)       CP_DOCK="bottom" ;;
+            stock|2) CP_DOCK="side" ;;
+            0)       CP_DOCK="auto" ;;
+        esac
+    fi
+    for _cf_c in /rw_data/om/iap2/corners.conf "$IAP2_RUN/cpaac.corners"; do
+        [ -r "$_cf_c" ] || continue
+        while IFS= read -r _cln || [ -n "${_cln:-}" ]; do
+            case " $_cln " in
+                *" masks=1 "*|*"	masks=1 "*|*" masks=1	"*|*" masks=1$_IQ_CR "*)
+                    CP_CORNERS="square"
+                    break 2
+                    ;;
+            esac
+        done < "$_cf_c"
+    done
+}
+
 run_mock() {
     mock_init
     case "$ACTION" in
         status)
-            ch=$(freq_to_chan "$M_WIFI_FREQ")
-            bars=$(dbm_to_bars "$M_WIFI_SIG")
-            up=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 120)
-            hn=$(hostname 2>/dev/null || echo Gen5W-VM)
+            load_proc_mounts
+            build_tier12_status_json
+            fast_read_carplay_settings
+            freq_to_chan_into "$M_WIFI_FREQ" ch
+            dbm_to_bars_into "$M_WIFI_SIG" bars
+            if [ -r /proc/uptime ]; then
+                read_first_line /proc/uptime _mup
+                up=${_mup%%.*}
+                up=${up%% *}
+            else
+                up=120
+            fi
+            if [ -r /proc/sys/kernel/hostname ]; then
+                read_token /proc/sys/kernel/hostname hn
+                [ -n "$hn" ] || hn="Gen5W-VM"
+            else
+                hn=$(hostname 2>/dev/null || echo Gen5W-VM)
+            fi
             conn=false
             [ "$M_WIFI_MODE" = "ap" ] || [ "$M_WIFI_MODE" = "client" ] && conn=true
             cp_auto_b=false; [ "$M_CP_AUTO" = "1" ] && cp_auto_b=true
@@ -1935,29 +2604,26 @@ run_mock() {
             cp_shim_b=false; [ "$M_CP_SHIM" = "1" ] && cp_shim_b=true
             cp_rb_b=false; [ "$M_CP_AUTO" = "1" ] && [ "$M_CP_SHIM" = "0" ] && cp_rb_b=true
             ssh_b=false; [ "$M_SSH" = "1" ] && ssh_b=true
-            cur_lang=$(get_lang)
             cf_en=false; confirm_skip_enabled && cf_en=true
             cf_bd=false; confirm_is_bound && cf_bd=true
             ssh_cmd_m=""
             [ -n "$M_WIFI_IP" ] && ssh_cmd_m="ssh -p $SSH_PORT sinon@$M_WIFI_IP"
-            cp_wmode=$(get_carplay_mode)
-            cp_evpack=$(get_carplay_ev_pack)
-            cp_evplug=$(get_carplay_ev_plug)
-            cp_ultra=$(get_carplay_ultra_mode)
-            cp_ustyle=$(get_carplay_ultra_style)
-            cp_dock=$(get_carplay_dock_mode)
-            cp_corners=$(get_carplay_corners_mode)
-            t12_json=$(emit_tier12_status_json)
+            [ "$conn" = "true" ] && _m_wst="COMPLETED" || _m_wst="DISCONNECTED"
+            [ "$M_WIFI_MODE" = "ap" ] && _m_apc=1 || _m_apc=0
+            _m_ip="$M_WIFI_IP"; _m_mode="$M_WIFI_MODE"; _m_ssid="$M_WIFI_SSID"; _m_bssid="$M_WIFI_BSSID"
+            _m_sec="$M_WIFI_SEC"; _m_gw="$M_WIFI_GW"
+            jesc_var CP_WMODE; jesc_var CP_EVPACK; jesc_var CP_EVPLUG
+            jesc_var CP_ULTRA; jesc_var CP_USTYLE; jesc_var CP_DOCK; jesc_var CP_CORNERS
+            jesc_var _m_ip; jesc_var ssh_cmd_m; jesc_var _m_mode; jesc_var _m_ssid
+            jesc_var _m_bssid; jesc_var _m_sec; jesc_var _m_gw; jesc_var hn
             printf '{"ok":true,"mock":true,"settings":{"lang":"%s"},"confirm":{"skip_enabled":%s,"bound":%s},%s,"carplay":{"installed":true,"autostart":%s,"service_enabled":true,"shim_loaded":%s,"iap2bt_running":%s,"ap_active":%s,"starting":false,"wiredboot":false,"hudshim_loaded":true,"hudshim_active":%s,"hudshim_enabled":true,"ap_ssid":"IONIQ6-CarPlay","reboot_pending":%s,"ev_soc":"","wireless_mode":"%s","ev_pack":"%s","ev_plug":"%s","ultra_mode":"%s","ultra_style":"%s","dock_mode":"%s","corners_mode":"%s"},"ssh":{"running":%s,"port":%d,"binary_present":true,"ip":"%s","cmd":"%s"},"wifi":{"has_radio":true,"iface":"wlan0","mode":"%s","connected":%s,"ssid":"%s","bssid":"%s","ipv4":"%s","ipv6_ll":"fe80::292:a5ff:fe5d:5b5e","mac":"00:92:a5:5d:5b:5e","freq_mhz":%d,"channel":%d,"signal_dbm":%d,"signal_bars":%d,"wpa_state":"%s","security":"%s","gateway":"%s","ap_clients":%d,"rx_bytes":1843200,"tx_bytes":4920110},"system":{"uptime_s":%s,"hostname":"%s","fw_version":"CE_E.EUR.S5W_L.001.001.260128","car_type":"55","lcd_type":"4"}}\n' \
-                "$cur_lang" "$cf_en" "$cf_bd" "$t12_json" \
-                "$cp_auto_b" "$cp_shim_b" "$cp_ap_b" "$cp_ap_b" "$cp_ap_b" "$cp_rb_b" "$(jesc "$cp_wmode")" "$(jesc "$cp_evpack")" "$(jesc "$cp_evplug")" "$(jesc "$cp_ultra")" "$(jesc "$cp_ustyle")" "$(jesc "$cp_dock")" "$(jesc "$cp_corners")" \
-                "$ssh_b" "$SSH_PORT" "$(jesc "$M_WIFI_IP")" "$(jesc "$ssh_cmd_m")" \
-                "$(jesc "$M_WIFI_MODE")" "$conn" "$(jesc "$M_WIFI_SSID")" "$(jesc "$M_WIFI_BSSID")" \
-                "$(jesc "$M_WIFI_IP")" "$M_WIFI_FREQ" "$ch" "$M_WIFI_SIG" "$bars" \
-                "$([ "$conn" = "true" ] && echo COMPLETED || echo DISCONNECTED)" \
-                "$(jesc "$M_WIFI_SEC")" "$(jesc "$M_WIFI_GW")" \
-                "$([ "$M_WIFI_MODE" = "ap" ] && echo 1 || echo 0)" \
-                "$up" "$(jesc "$hn")"
+                "$CUR_LANG" "$cf_en" "$cf_bd" "$T12_JSON" \
+                "$cp_auto_b" "$cp_shim_b" "$cp_ap_b" "$cp_ap_b" "$cp_ap_b" "$cp_rb_b" "$CP_WMODE" "$CP_EVPACK" "$CP_EVPLUG" "$CP_ULTRA" "$CP_USTYLE" "$CP_DOCK" "$CP_CORNERS" \
+                "$ssh_b" "$SSH_PORT" "$_m_ip" "$ssh_cmd_m" \
+                "$_m_mode" "$conn" "$_m_ssid" "$_m_bssid" \
+                "$_m_ip" "$M_WIFI_FREQ" "$ch" "$M_WIFI_SIG" "$bars" \
+                "$_m_wst" "$_m_sec" "$_m_gw" "$_m_apc" \
+                "$up" "$hn"
             ;;
         carplay_enable|carplay_live_on)
             M_CP_AUTO=1
@@ -2149,15 +2815,24 @@ find_dropbear() {
     return 1
 }
 
+has_dropbear() {
+    for _dbp in "$LAN_DIR/dropbearmulti" "$BASE/bin/dropbearmulti" /usr/sbin/dropbearmulti /usr/sbin/dropbear; do
+        [ -x "$_dbp" ] && return 0
+    done
+    return 1
+}
+
 ssh_is_running() {
-    if grep -qE '^ *[0-9]+: [0-9A-F]{8}:08AE .* 0A ' /proc/net/tcp 2>/dev/null; then
-        return 0
-    fi
-    if grep -qE '^ *[0-9]+: [0-9A-F]{32}:08AE .* 0A ' /proc/net/tcp6 2>/dev/null; then
-        return 0
-    fi
-    if [ -f "$LAN_DIR/db.pid" ]; then
-        _dp=$(cat "$LAN_DIR/db.pid" 2>/dev/null || echo "")
+    for _tcpf in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "$_tcpf" ] || continue
+        while IFS=' ' read -r _tsl _tloc _trem _tst _trest; do
+            case "${_tloc:-}:${_tst:-}" in
+                *:08AE:0A|*:08ae:0A) return 0 ;;
+            esac
+        done < "$_tcpf"
+    done
+    if [ -r "$LAN_DIR/db.pid" ]; then
+        read_token "$LAN_DIR/db.pid" _dp
         [ -n "$_dp" ] && kill -0 "$_dp" 2>/dev/null && return 0
     fi
     return 1
@@ -2165,50 +2840,96 @@ ssh_is_running() {
 
 shim_is_loaded() {
     [ ! -f "$IAP2_RUN/cpaac.off" ] || return 1
-    if grep -q '/app/lib/libCarPlayAppFramework.so' /proc/mounts 2>/dev/null; then
+    if mounts_has_target "/app/lib/libCarPlayAppFramework.so"; then
         return 0
     fi
-    _app_p=$(pidof AppProjection 2>/dev/null | awk '{print $1}')
-    [ -n "$_app_p" ] && grep -q "loaded into pid $_app_p " "$IAP2_RUN/cpaac.log" 2>/dev/null
+    _app_ps=$(pidof AppProjection 2>/dev/null || echo "")
+    set -- $_app_ps
+    _app_p=${1:-}
+    [ -n "$_app_p" ] && [ -r "$IAP2_RUN/cpaac.log" ] && grep -q "loaded into pid $_app_p " "$IAP2_RUN/cpaac.log" 2>/dev/null
 }
 
 hudshim_is_loaded() {
-    _mmp=$(pidof micommanager_userspace 2>/dev/null | awk '{print $1}')
-    [ -n "$_mmp" ] && grep -q '/rw_data/om/mm/libdlt.real.so' "/proc/$_mmp/maps" 2>/dev/null
+    _mmps=$(pidof micommanager_userspace 2>/dev/null || echo "")
+    set -- $_mmps
+    _mmp=${1:-}
+    [ -n "$_mmp" ] && [ -r "/proc/$_mmp/maps" ] || return 1
+    while IFS= read -r _mmln; do
+        case "$_mmln" in
+            *"/rw_data/om/mm/libdlt.real.so"*) return 0 ;;
+        esac
+    done < "/proc/$_mmp/maps"
+    return 1
 }
 
 hudshim_is_active() {
     hudshim_is_loaded && [ ! -f "$IAP2_RUN/hudshim.off" ]
 }
 
-resolve_carplay_ssid() {
+resolve_carplay_ssid_into() {
     for _cf in /rw_data/om/b/iap2bt.conf /rw_data/om/iap2/boot.conf /rw_data/om/iap2/AP.txt; do
-        if [ -f "$_cf" ]; then
-            _s=$(sed -n 's/^ssid=//p' "$_cf" 2>/dev/null | tr -d '\r' | sed -n '1p')
-            [ -n "$_s" ] && { printf '%s' "$_s"; return 0; }
-        fi
+        [ -r "$_cf" ] || continue
+        while IFS= read -r _sln || [ -n "${_sln:-}" ]; do
+            case "$_sln" in
+                ssid=*)
+                    _sv=${_sln#ssid=}
+                    _sv=${_sv%"$_IQ_CR"}
+                    if [ -n "$_sv" ]; then
+                        eval "$1=\$_sv"
+                        return 0
+                    fi
+                    ;;
+            esac
+        done < "$_cf"
     done
     for _af in /rw_data/om/iap2/boot-ap.conf /etc/wpa_supplicant/wpa_ap.conf; do
-        if [ -f "$_af" ]; then
-            _s=$(sed -n 's/^[[:space:]]*ssid="\([^"]*\)".*/\1/p' "$_af" 2>/dev/null | tr -d '\r' | sed -n '1p')
-            [ -n "$_s" ] && { printf '%s' "$_s"; return 0; }
-        fi
+        [ -r "$_af" ] || continue
+        while IFS= read -r _aln || [ -n "${_aln:-}" ]; do
+            case "$_aln" in
+                *ssid=\"*\"*)
+                    _av=${_aln#*ssid=\"}
+                    _av=${_av%%\"*}
+                    if [ -n "$_av" ]; then
+                        eval "$1=\$_av"
+                        return 0
+                    fi
+                    ;;
+            esac
+        done < "$_af"
     done
-    _vbt=$(tr -d '\r\n' < /app/data/vbt/VBTConfig.json 2>/dev/null | sed -n 's/.*"Default Device Name"[^"]*"\([^"]*\)".*/\1/p')
+    _vcache="$RUN_IQ/vbt_ssid.cache"
+    if [ -r "$_vcache" ]; then
+        read_first_line "$_vcache" _vcs
+        if [ -n "$_vcs" ]; then
+            eval "$1=\$_vcs"
+            return 0
+        fi
+    fi
+    _vbt=""
+    if [ -r /app/data/vbt/VBTConfig.json ]; then
+        _vbt=$(tr -d '\r\n' < /app/data/vbt/VBTConfig.json 2>/dev/null | sed -n 's/.*"Default Device Name"[^"]*"\([^"]*\)".*/\1/p')
+    fi
     case "$_vbt" in
-        *[Ii]nster*)                printf '%s' "Inster-CarPlay" ;;
-        *[Ii][Oo][Nn][Ii][Qq]*5*)   printf '%s' "IONIQ5-CarPlay" ;;
-        *[Ii][Oo][Nn][Ii][Qq]*6*)   printf '%s' "IONIQ6-CarPlay" ;;
-        *[Ee][Vv]6*)                printf '%s' "EV6-CarPlay" ;;
-        *[Nn]iro*)                  printf '%s' "Niro-CarPlay" ;;
-        *[Ss]portage*)              printf '%s' "Sportage-CarPlay" ;;
-        *[Cc]eed*|*[Xx][Cc]eed*)    printf '%s' "Ceed-CarPlay" ;;
-        *[Ss]orento*)               printf '%s' "Sorento-CarPlay" ;;
-        *[Kk]ia*)                   printf '%s' "Kia-CarPlay" ;;
-        *[Ii]30*)                   printf '%s' "i30-CarPlay" ;;
-        *[Ee]lantra*|*[Aa]vante*)   printf '%s' "Elantra-CarPlay" ;;
-        *)                          printf '%s' "Hyundai-CarPlay" ;;
+        *[Ii]nster*)                _def_s="Inster-CarPlay" ;;
+        *[Ii][Oo][Nn][Ii][Qq]*5*)   _def_s="IONIQ5-CarPlay" ;;
+        *[Ii][Oo][Nn][Ii][Qq]*6*)   _def_s="IONIQ6-CarPlay" ;;
+        *[Ee][Vv]6*)                _def_s="EV6-CarPlay" ;;
+        *[Nn]iro*)                  _def_s="Niro-CarPlay" ;;
+        *[Ss]portage*)              _def_s="Sportage-CarPlay" ;;
+        *[Cc]eed*|*[Xx][Cc]eed*)    _def_s="Ceed-CarPlay" ;;
+        *[Ss]orento*)               _def_s="Sorento-CarPlay" ;;
+        *[Kk]ia*)                   _def_s="Kia-CarPlay" ;;
+        *[Ii]30*)                   _def_s="i30-CarPlay" ;;
+        *[Ee]lantra*|*[Aa]vante*)   _def_s="Elantra-CarPlay" ;;
+        *)                          _def_s="Hyundai-CarPlay" ;;
     esac
+    [ -r /app/data/vbt/VBTConfig.json ] && printf '%s\n' "$_def_s" > "$_vcache" 2>/dev/null || true
+    eval "$1=\$_def_s"
+}
+
+resolve_carplay_ssid() {
+    resolve_carplay_ssid_into _rcs_out
+    printf '%s' "$_rcs_out"
 }
 
 ensure_wifi_driver() {
@@ -2366,28 +3087,34 @@ ensure_firewall_wlan() {
 }
 
 cmd_status() {
-    W=$(first_wl)
+    load_proc_mounts
+    first_wl_into W
     has_radio=false
     [ -n "$W" ] && has_radio=true
 
     cp_installed=false; [ -x /rw_data/om/iap2/iap2_bridge.sh ] && cp_installed=true
     cp_autostart=false; [ -f /rw_data/om/iap2/autostart ] && cp_autostart=true
     cp_svc=false
-    systemctl is-enabled om-iap2-boot.service >/dev/null 2>&1 && cp_svc=true
+    if [ -e /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service ] || \
+       [ -L /etc/systemd/system/multi-user.target.wants/om-iap2-boot.service ] || \
+       [ -e /lib/systemd/system/multi-user.target.wants/om-iap2-boot.service ]; then
+        cp_svc=true
+    fi
     cp_shim=false; shim_is_loaded && cp_shim=true
     cp_iap2bt=false; pidof iap2bt >/dev/null 2>&1 && cp_iap2bt=true
     cp_wiredboot=false; [ -f /rw_data/om/iap2/wiredboot ] && cp_wiredboot=true
     cp_starting=false
-    if [ -f "$IAP2_RUN/bootrun.pid" ]; then
-        _brp=$(cat "$IAP2_RUN/bootrun.pid" 2>/dev/null || echo "")
+    if [ -r "$IAP2_RUN/bootrun.pid" ]; then
+        read_token "$IAP2_RUN/bootrun.pid" _brp
         [ -n "$_brp" ] && kill -0 "$_brp" 2>/dev/null && cp_starting=true
     fi
     cp_hud_loaded=false; hudshim_is_loaded && cp_hud_loaded=true
-    cp_hud_active=false; hudshim_is_active && cp_hud_active=true
+    cp_hud_active=false; [ "$cp_hud_loaded" = "true" ] && [ ! -f "$IAP2_RUN/hudshim.off" ] && cp_hud_active=true
     cp_hud_enabled=true; [ -f /rw_data/om/iap2/nohudshim ] && cp_hud_enabled=false
-    ev_soc=$(cat /rw_data/om/ev-soc 2>/dev/null | tr -d '\r\n' || echo "")
+    ev_soc=""
+    [ -r /rw_data/om/ev-soc ] && read_token /rw_data/om/ev-soc ev_soc
 
-    ap_ssid=$(resolve_carplay_ssid)
+    resolve_carplay_ssid_into ap_ssid
     wifi_mode="no_radio"
     wifi_conn=false
     wifi_ssid=""
@@ -2410,36 +3137,93 @@ cmd_status() {
     if [ "$has_radio" = "true" ]; then
         wifi_mode="disconnected"
         wifi_state="DISCONNECTED"
-        wifi_mac=$(cat "/sys/class/net/$W/address" 2>/dev/null || echo "")
-        wifi_rx=$(cat "/sys/class/net/$W/statistics/rx_bytes" 2>/dev/null || echo 0)
-        wifi_tx=$(cat "/sys/class/net/$W/statistics/tx_bytes" 2>/dev/null || echo 0)
-        wifi_ip=$(ip -o -4 addr show dev "$W" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | sed -n '1p')
-        wifi_ip6=$(ip -o -6 addr show dev "$W" scope link 2>/dev/null | sed -n 's/.*inet6 \([0-9a-f:]*\)\/.*/\1/p' | sed -n '1p')
-        wifi_gw=$(ip route show dev "$W" 2>/dev/null | awk '$1=="default"{print $3; exit}')
+        read_token "/sys/class/net/$W/address" wifi_mac
+        read_token "/sys/class/net/$W/statistics/rx_bytes" wifi_rx
+        read_token "/sys/class/net/$W/statistics/tx_bytes" wifi_tx
+        [ -n "$wifi_rx" ] || wifi_rx=0
+        [ -n "$wifi_tx" ] || wifi_tx=0
+
+        _ip_out=$(ip -o addr show dev "$W" 2>/dev/null || echo "")
+        if [ -n "$_ip_out" ]; then
+            OIFS=$IFS; IFS='
+'
+            for _ipl in $_ip_out; do
+                IFS=$OIFS
+                case "$_ipl" in
+                    *" inet "*)
+                        if [ -z "$wifi_ip" ]; then
+                            _t=${_ipl#* inet }
+                            wifi_ip=${_t%%/*}
+                        fi
+                        ;;
+                    *" inet6 "*" scope link"*)
+                        if [ -z "$wifi_ip6" ]; then
+                            _t=${_ipl#* inet6 }
+                            wifi_ip6=${_t%%/*}
+                        fi
+                        ;;
+                esac
+            done
+            IFS=$OIFS
+        fi
+        if [ -r /proc/net/route ]; then
+            while IFS='	 ' read -r _rif _rdst _rgw _rfl _rrest; do
+                if [ "${_rif:-}" = "$W" ] && [ "${_rdst:-}" = "00000000" ] && [ "${_rgw:-00000000}" != "00000000" ]; then
+                    _gh=${_rgw}
+                    if [ "${#_gh}" -eq 8 ]; then
+                        _g1=$((0x${_gh#??????}))
+                        _t2=${_gh%??}; _g2=$((0x${_t2#????}))
+                        _t3=${_gh%????}; _g3=$((0x${_t3#??}))
+                        _g4=$((0x${_gh%??????}))
+                        wifi_gw="$_g1.$_g2.$_g3.$_g4"
+                        break
+                    fi
+                fi
+            done < /proc/net/route
+        else
+            wifi_gw=$(ip route show dev "$W" 2>/dev/null | awk '$1=="default"{print $3; exit}')
+        fi
+
+        _ap_running=0
+        ap_is_actually_running && _ap_running=1
 
         # Only query control sockets belonging to live wpa_supplicant processes
         wstat=""
         for cdir in "$WPA_CTRL" /var/run/wpa_supplicant /tmp/wpa_ap_ctrl; do
             if [ -e "$cdir/$W" ]; then
-                wstat=$(wpa_cli -p "$cdir" -i "$W" status 2>/dev/null)
+                wstat=$(wpa_cli -p "$cdir" -i "$W" status 2>/dev/null || echo "")
                 [ -n "$wstat" ] && break
             fi
         done
 
         if [ -n "$wstat" ]; then
-            ws=$(printf '%s\n' "$wstat" | sed -n 's/^wpa_state=//p' | sed -n '1p')
-            wm=$(printf '%s\n' "$wstat" | sed -n 's/^mode=//p' | sed -n '1p')
-            wd=$(printf '%s\n' "$wstat" | sed -n 's/^ssid=//p' | sed -n '1p')
-            wb=$(printf '%s\n' "$wstat" | sed -n 's/^bssid=//p' | sed -n '1p')
-            wf=$(printf '%s\n' "$wstat" | sed -n 's/^freq=//p' | sed -n '1p')
-            wk=$(printf '%s\n' "$wstat" | sed -n 's/^key_mgmt=//p' | sed -n '1p')
+            ws=""; wm=""; wd=""; wb=""; wf=""; wk=""
+            OIFS=$IFS; IFS='
+'
+            for _wl in $wstat; do
+                IFS=$OIFS
+                case "$_wl" in
+                    wpa_state=*) [ -z "$ws" ] && ws=${_wl#wpa_state=} ;;
+                    mode=*)      [ -z "$wm" ] && wm=${_wl#mode=} ;;
+                    ssid=*)      [ -z "$wd" ] && wd=${_wl#ssid=} ;;
+                    bssid=*)     [ -z "$wb" ] && wb=${_wl#bssid=} ;;
+                    freq=*)      [ -z "$wf" ] && wf=${_wl#freq=} ;;
+                    key_mgmt=*)  [ -z "$wk" ] && wk=${_wl#key_mgmt=} ;;
+                esac
+            done
+            IFS=$OIFS
             [ -n "$ws" ] && wifi_state="$ws"
-            [ -n "$wd" ] && wifi_ssid=$(printf '%s' "$wd" | unescape_ssid)
+            if [ -n "$wd" ]; then
+                case "$wd" in
+                    *\\*) wifi_ssid=$(printf '%s' "$wd" | unescape_ssid) ;;
+                    *)    wifi_ssid="$wd" ;;
+                esac
+            fi
             [ -n "$wb" ] && wifi_bssid="$wb"
             [ -n "$wf" ] && wifi_freq="$wf"
             [ -n "$wk" ] && wifi_sec="$wk"
             if [ "$wm" = "AP" ] || [ "$wm" = "P2P GO" ]; then
-                if ap_is_actually_running; then
+                if [ "$_ap_running" = "1" ]; then
                     wifi_mode="ap"
                     ap_active=true
                     wifi_conn=true
@@ -2451,35 +3235,62 @@ cmd_status() {
             fi
         fi
 
-        # Enrich with iw dev link / info (NEVER treat stale bcmdhd 'type AP' as active unless AP pid is alive!)
-        if command -v iw >/dev/null 2>&1; then
-            if ap_is_actually_running; then
+        # Enrich with iw dev link / station dump (skip `iw link` when SoftAP is active!)
+        if [ -x /usr/sbin/iw ] || [ -x /sbin/iw ] || command -v iw >/dev/null 2>&1; then
+            if [ "$_ap_running" = "1" ]; then
                 wifi_mode="ap"
                 ap_active=true
                 wifi_conn=true
                 [ -z "$wifi_ssid" ] && wifi_ssid="$ap_ssid"
                 ap_clients=$(iw dev "$W" station dump 2>/dev/null | awk '/^Station /{c++} END{print c+0}')
-            fi
-            iwlink=$(iw dev "$W" link 2>/dev/null)
-            if printf '%s\n' "$iwlink" | grep -q '^Connected to '; then
-                wifi_mode="client"
-                ap_active=false
-                wifi_conn=true
-                if [ -z "$wifi_ssid" ]; then
-                    _raw_s=$(printf '%s\n' "$iwlink" | sed -n 's/^[[:space:]]*SSID: //p' | sed -n '1p')
-                    [ -n "$_raw_s" ] && wifi_ssid=$(printf '%s' "$_raw_s" | unescape_ssid)
-                fi
-                [ -z "$wifi_bssid" ] && wifi_bssid=$(printf '%s\n' "$iwlink" | sed -n 's/^Connected to \([0-9a-f:]*\).*/\1/p' | sed -n '1p')
-                _f=$(printf '%s\n' "$iwlink" | sed -n 's/^[[:space:]]*freq: \([0-9]*\).*/\1/p' | sed -n '1p')
-                [ -n "$_f" ] && wifi_freq="$_f"
-                _sig=$(printf '%s\n' "$iwlink" | sed -n 's/^[[:space:]]*signal: \(-[0-9]*\).*/\1/p' | sed -n '1p')
-                [ -n "$_sig" ] && wifi_sig="$_sig"
+            else
+                iwlink=$(iw dev "$W" link 2>/dev/null || echo "")
+                case "$iwlink" in
+                    "Connected to "*)
+                        wifi_mode="client"
+                        ap_active=false
+                        wifi_conn=true
+                        OIFS=$IFS; IFS='
+'
+                        for _il in $iwlink; do
+                            IFS=$OIFS
+                            case "$_il" in
+                                "Connected to "*)
+                                    if [ -z "$wifi_bssid" ]; then
+                                        _tb=${_il#Connected to }
+                                        wifi_bssid=${_tb%% *}
+                                    fi
+                                    ;;
+                                *"SSID: "*)
+                                    if [ -z "$wifi_ssid" ]; then
+                                        _raw_s=${_il#*SSID: }
+                                        case "$_raw_s" in
+                                            *\\*) wifi_ssid=$(printf '%s' "$_raw_s" | unescape_ssid) ;;
+                                            *)    wifi_ssid="$_raw_s" ;;
+                                        esac
+                                    fi
+                                    ;;
+                                *"freq: "*)
+                                    _tf=${_il#*freq: }
+                                    _tf=${_tf%% *}
+                                    case "$_tf" in ''|*[!0-9]*) ;; *) wifi_freq="$_tf" ;; esac
+                                    ;;
+                                *"signal: -"*)
+                                    _tsg=${_il#*signal: }
+                                    _tsg=${_tsg%% *}
+                                    case "$_tsg" in -[0-9]*) wifi_sig="$_tsg" ;; esac
+                                    ;;
+                            esac
+                        done
+                        IFS=$OIFS
+                        ;;
+                esac
             fi
         fi
 
-        wifi_chan=$(freq_to_chan "${wifi_freq:-0}")
+        freq_to_chan_into "${wifi_freq:-0}" wifi_chan
         if [ "$wifi_sig" != "0" ] && [ -n "$wifi_sig" ]; then
-            wifi_bars=$(dbm_to_bars "$wifi_sig")
+            dbm_to_bars_into "$wifi_sig" wifi_bars
         elif [ "$wifi_conn" = "true" ]; then
             wifi_bars=4
         fi
@@ -2492,38 +3303,53 @@ cmd_status() {
     fi
 
     ssh_run=false; ssh_is_running && ssh_run=true
-    ssh_bin=false; find_dropbear >/dev/null 2>&1 && ssh_bin=true
+    ssh_bin=false; has_dropbear && ssh_bin=true
     ssh_ip="$wifi_ip"
     ssh_cmd=""
     [ -n "$ssh_ip" ] && ssh_cmd="ssh -p $SSH_PORT sinon@$ssh_ip"
 
-    up=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
-    hn=$(hostname 2>/dev/null || echo Gen5W)
-    fw_ver=$(tr -d '\r\n' < /etc/version.txt 2>/dev/null | sed -n '1p')
-    car_type=$(tr -d '\r\n' < /sys/module/micom/parameters/car_type 2>/dev/null || echo "")
-    lcd_type=$(tr -d '\r\n' < /sys/module/micom/parameters/lcd_type 2>/dev/null || echo "")
-    cur_lang=$(get_lang)
+    up=0
+    if [ -r /proc/uptime ]; then
+        read_first_line /proc/uptime _up_raw
+        up=${_up_raw%%.*}
+        up=${up%% *}
+        case "$up" in ''|*[!0-9]*) up=0 ;; esac
+    fi
+    if [ -r /proc/sys/kernel/hostname ]; then
+        read_token /proc/sys/kernel/hostname hn
+        [ -n "$hn" ] || hn="Gen5W"
+    else
+        hn=$(hostname 2>/dev/null || echo Gen5W)
+    fi
+    fw_ver=""
+    [ -r /etc/version.txt ] && read_first_line /etc/version.txt fw_ver
+    car_type=""
+    [ -r /sys/module/micom/parameters/car_type ] && read_token /sys/module/micom/parameters/car_type car_type
+    lcd_type=""
+    [ -r /sys/module/micom/parameters/lcd_type ] && read_token /sys/module/micom/parameters/lcd_type lcd_type
     cf_en=false; confirm_skip_enabled && cf_en=true
     cf_bd=false; confirm_is_bound && cf_bd=true
-    cp_wmode=$(get_carplay_mode)
-    cp_evpack=$(get_carplay_ev_pack)
-    cp_evplug=$(get_carplay_ev_plug)
-    cp_ultra=$(get_carplay_ultra_mode)
-    cp_ustyle=$(get_carplay_ultra_style)
-    cp_dock=$(get_carplay_dock_mode)
-    cp_corners=$(get_carplay_corners_mode)
-    t12_json=$(emit_tier12_status_json)
+    fast_read_carplay_settings
+    build_tier12_status_json
+
+    _w_if=${W:-wlan0}
+    jesc_var ap_ssid; jesc_var ev_soc; jesc_var CP_WMODE; jesc_var CP_EVPACK; jesc_var CP_EVPLUG
+    jesc_var CP_ULTRA; jesc_var CP_USTYLE; jesc_var CP_DOCK; jesc_var CP_CORNERS
+    jesc_var ssh_ip; jesc_var ssh_cmd; jesc_var _w_if; jesc_var wifi_mode
+    jesc_var wifi_ssid; jesc_var wifi_bssid; jesc_var wifi_ip; jesc_var wifi_ip6; jesc_var wifi_mac
+    jesc_var wifi_state; jesc_var wifi_sec; jesc_var wifi_gw
+    jesc_var hn; jesc_var fw_ver; jesc_var car_type; jesc_var lcd_type
 
     printf '{"ok":true,"mock":false,"settings":{"lang":"%s"},"confirm":{"skip_enabled":%s,"bound":%s},%s,"carplay":{"installed":%s,"autostart":%s,"service_enabled":%s,"shim_loaded":%s,"iap2bt_running":%s,"ap_active":%s,"starting":%s,"wiredboot":%s,"hudshim_loaded":%s,"hudshim_active":%s,"hudshim_enabled":%s,"ap_ssid":"%s","reboot_pending":%s,"ev_soc":"%s","wireless_mode":"%s","ev_pack":"%s","ev_plug":"%s","ultra_mode":"%s","ultra_style":"%s","dock_mode":"%s","corners_mode":"%s"},"ssh":{"running":%s,"port":%d,"binary_present":%s,"ip":"%s","cmd":"%s"},"wifi":{"has_radio":%s,"iface":"%s","mode":"%s","connected":%s,"ssid":"%s","bssid":"%s","ipv4":"%s","ipv6_ll":"%s","mac":"%s","freq_mhz":%d,"channel":%d,"signal_dbm":%d,"signal_bars":%d,"wpa_state":"%s","security":"%s","gateway":"%s","ap_clients":%d,"rx_bytes":%s,"tx_bytes":%s},"system":{"uptime_s":%s,"hostname":"%s","fw_version":"%s","car_type":"%s","lcd_type":"%s"}}\n' \
-        "$cur_lang" "$cf_en" "$cf_bd" "$t12_json" \
+        "$CUR_LANG" "$cf_en" "$cf_bd" "$T12_JSON" \
         "$cp_installed" "$cp_autostart" "$cp_svc" "$cp_shim" "$cp_iap2bt" "$ap_active" "$cp_starting" "$cp_wiredboot" \
-        "$cp_hud_loaded" "$cp_hud_active" "$cp_hud_enabled" "$(jesc "$ap_ssid")" "$cp_reboot_pending" "$(jesc "$ev_soc")" "$(jesc "$cp_wmode")" "$(jesc "$cp_evpack")" "$(jesc "$cp_evplug")" "$(jesc "$cp_ultra")" "$(jesc "$cp_ustyle")" "$(jesc "$cp_dock")" "$(jesc "$cp_corners")" \
-        "$ssh_run" "$SSH_PORT" "$ssh_bin" "$(jesc "$ssh_ip")" "$(jesc "$ssh_cmd")" \
-        "$has_radio" "$(jesc "${W:-wlan0}")" "$(jesc "$wifi_mode")" "$wifi_conn" \
-        "$(jesc "$wifi_ssid")" "$(jesc "$wifi_bssid")" "$(jesc "$wifi_ip")" "$(jesc "$wifi_ip6")" "$(jesc "$wifi_mac")" \
+        "$cp_hud_loaded" "$cp_hud_active" "$cp_hud_enabled" "$ap_ssid" "$cp_reboot_pending" "$ev_soc" "$CP_WMODE" "$CP_EVPACK" "$CP_EVPLUG" "$CP_ULTRA" "$CP_USTYLE" "$CP_DOCK" "$CP_CORNERS" \
+        "$ssh_run" "$SSH_PORT" "$ssh_bin" "$ssh_ip" "$ssh_cmd" \
+        "$has_radio" "$_w_if" "$wifi_mode" "$wifi_conn" \
+        "$wifi_ssid" "$wifi_bssid" "$wifi_ip" "$wifi_ip6" "$wifi_mac" \
         "${wifi_freq:-0}" "${wifi_chan:-0}" "${wifi_sig:-0}" "${wifi_bars:-0}" \
-        "$(jesc "$wifi_state")" "$(jesc "$wifi_sec")" "$(jesc "$wifi_gw")" "${ap_clients:-0}" \
-        "${wifi_rx:-0}" "${wifi_tx:-0}" "${up:-0}" "$(jesc "$hn")" "$(jesc "$fw_ver")" "$(jesc "$car_type")" "$(jesc "$lcd_type")"
+        "$wifi_state" "$wifi_sec" "$wifi_gw" "${ap_clients:-0}" \
+        "${wifi_rx:-0}" "${wifi_tx:-0}" "${up:-0}" "$hn" "$fw_ver" "$car_type" "$lcd_type"
 }
 
 ensure_carplay_service_enabled() {

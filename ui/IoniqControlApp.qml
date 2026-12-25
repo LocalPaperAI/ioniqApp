@@ -58,6 +58,7 @@ Rectangle {
     property string apiBase: "http://127.0.0.1:8787"
     property int currentTab: 0          // 0=CarPlay&SSH, 1=Vehicle, 2=Wi-Fi Details, 3=Wi-Fi Networks, 4=Tools&Logs, 5=Settings
     property bool backendOnline: false
+    property bool initialLoadPending: true
     property bool mockMode: false
     property bool busy: false
     property string busyLabel: ""
@@ -308,13 +309,13 @@ Rectangle {
         if (isDestroyed) return;
         var xhr = new XMLHttpRequest();
         var settled = false;
-        var finish = function(err, data) {
+        var finish = function(err, data, xhrObj) {
             if (settled) return;
             settled = true;
             if (channel === "status") { statusWatchdog.stop(); statusXhr = null; statusCbRef = null; statusInFlight = false; }
             else if (channel === "action") { actionWatchdog.stop(); actionXhr = null; actionCbRef = null; }
             else if (channel === "scan") { scanWatchdog.stop(); scanXhr = null; scanCbRef = null; }
-            if (!isDestroyed && cb) cb(err, data);
+            if (!isDestroyed && cb) cb(err, data, xhrObj);
         };
         if (channel === "status") {
             statusXhr = xhr;
@@ -342,12 +343,12 @@ Rectangle {
                 if (xhr.status >= 200 && xhr.status < 300) {
                     try {
                         var data = JSON.parse(xhr.responseText);
-                        finish(null, data);
+                        finish(null, data, xhr);
                     } catch (e) {
-                        finish(tr("Invalid JSON response"), null);
+                        finish(tr("Invalid JSON response"), null, xhr);
                     }
                 } else {
-                    finish(tr("Backend unreachable (HTTP %1)", xhr.status), null);
+                    finish(tr("Backend unreachable (HTTP %1)", xhr.status), null, xhr);
                 }
             }
         };
@@ -364,8 +365,9 @@ Rectangle {
             var req = statusXhr;
             statusXhr = null;
             statusInFlight = false;
+            initialLoadPending = false;
             backendOnline = false;
-            if (fn) fn("timeout", null);
+            if (fn) fn("timeout", null, null);
             if (req) { try { req.abort(); } catch (e) {} }
         }
     }
@@ -400,18 +402,36 @@ Rectangle {
         }
     }
 
-    function fetchStatus() {
+    Timer {
+        id: fastRevalidateTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (!isDestroyed && !busy && !kbVisible) fetchStatus(false);
+        }
+    }
+
+    function fetchStatus(fastOpen) {
         if (isDestroyed || statusInFlight) return;
         statusInFlight = true;
         statusGen += 1;
         var myGen = statusGen;
-        apiRequest("GET", "/api/status", null, function(err, d) {
+        var statusPath = fastOpen ? "/api/status?fast=1" : "/api/status";
+        apiRequest("GET", statusPath, null, function(err, d, xhrObj) {
             if (myGen !== statusGen || busy) return;
+            initialLoadPending = false;
             if (err || !d || !d.ok) {
                 backendOnline = false;
                 return;
             }
             backendOnline = true;
+            if (fastOpen && xhrObj) {
+                var ageHdr = xhrObj.getResponseHeader("X-Cache-Age-Ms");
+                var ageMs = ageHdr ? parseInt(ageHdr, 10) : 0;
+                if (!isNaN(ageMs) && ageMs > 1200) {
+                    fastRevalidateTimer.restart();
+                }
+            }
             mockMode = !!d.mock;
             if (d.settings && d.settings.lang) {
                 appLang = I18n.isSupported(d.settings.lang) ? d.settings.lang : "en";
@@ -939,11 +959,11 @@ Rectangle {
     }
     Timer {
         id: pollTimer
-        interval: 3500
+        interval: backendOnline ? 3500 : 600
         repeat: true
         running: appRoot.visible && !(typeof AppHomeModel !== "undefined" && AppHomeModel.isAtOtherApp)
         onTriggered: {
-            if (!busy && !kbVisible) fetchStatus();
+            if (!busy && !kbVisible) fetchStatus(false);
         }
     }
 
@@ -955,13 +975,14 @@ Rectangle {
     }
 
     Component.onCompleted: {
-        fetchStatus();
+        fetchStatus(true);
         fetchSavedWifi();
     }
 
     Component.onDestruction: {
         isDestroyed = true;
         pollTimer.stop();
+        fastRevalidateTimer.stop();
         statusWatchdog.stop();
         actionWatchdog.stop();
         scanWatchdog.stop();
@@ -1049,7 +1070,7 @@ Rectangle {
             Rectangle {
                 width: 12; height: 12; radius: 6
                 anchors.verticalCenter: parent.verticalCenter
-                color: !backendOnline ? cDanger : (wifiConnected ? cTeal : cTextSub)
+                color: !backendOnline ? (initialLoadPending ? cTextSub : cDanger) : (wifiConnected ? cTeal : cTextSub)
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -1058,7 +1079,7 @@ Rectangle {
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: !backendOnline
-                      ? tr("Service offline")
+                      ? (initialLoadPending ? tr("Loading...") : tr("Service offline"))
                       : (wifiConnected ? (wifiSsid + (wifiIpv4 ? (" · " + wifiIpv4) : "")) : tr("Wi-Fi disconnected"))
                 color: cTextSub
                 font.family: "HKMC_FONT_R"

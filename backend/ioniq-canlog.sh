@@ -22,6 +22,7 @@ CUR="$RUNDIR/canlog.cur"
 IDX="$RUNDIR/canlog.idx"
 MAXF="$RUNDIR/canlog.max"
 SUMF="$RUNDIR/canlog.sum"
+LINESF="$RUNDIR/canlog.lines"
 LOCKDIR="$RUNDIR/canlog.lock"
 CAP_BYTES=41943040
 
@@ -52,7 +53,7 @@ is_running() {
 }
 
 file_size() {
-    wc -c < "$1" 2>/dev/null | tr -d ' ' || echo 0
+    stat -c '%s' "$1" 2>/dev/null || { wc -c < "$1" 2>/dev/null | tr -d ' '; } || echo 0
 }
 
 do_pass() {
@@ -115,6 +116,7 @@ write_view() {
     _state=$1
     _sum=${2:-}
     _lines=$(wc -l < "$CAP" 2>/dev/null | tr -d ' ' || echo 0)
+    printf '%s\n' "${_lines:-0}" > "$LINESF" 2>/dev/null || true
     {
         echo "==== CAN Bus Logger: $_state ===="
         echo "Capture: can/${CAP##*/} ($_lines lines)"
@@ -185,8 +187,9 @@ case "${1:-state}" in
             echo "# columns: time type id data"
         } > "$CAP"
         printf '%s\n' "$CAP" > "$CUR"
+        printf '0\n' > "$LINESF" 2>/dev/null || true
         : > "$IDX"
-        chsmack -a '_' "$CAP" "$CUR" "$IDX" 2>/dev/null || true
+        chsmack -a '_' "$CAP" "$CUR" "$IDX" "$LINESF" 2>/dev/null || true
         if command -v setsid >/dev/null 2>&1; then
             setsid /bin/sh "$0" keeper </dev/null >/dev/null 2>&1 &
         else
@@ -259,7 +262,15 @@ case "${1:-state}" in
         ;;
     lines)
         _c=$(cat "$CUR" 2>/dev/null || echo "")
-        [ -n "$_c" ] && [ -f "$_c" ] && wc -l < "$_c" 2>/dev/null | tr -d ' ' || echo 0
+        if [ -n "$_c" ] && [ -f "$_c" ]; then
+            if [ -s "$LINESF" ]; then
+                tr -d '\r\n ' < "$LINESF" 2>/dev/null || echo 0
+            else
+                wc -l < "$_c" 2>/dev/null | tr -d ' ' || echo 0
+            fi
+        else
+            echo 0
+        fi
         ;;
     size)
         _c=$(cat "$CUR" 2>/dev/null || echo "")

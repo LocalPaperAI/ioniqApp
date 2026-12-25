@@ -4,6 +4,30 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.13] — 2026-12-25 — Instant Backend Startup & Status Loading When Opening IONIQ Control
+
+- **Instant backend loading when opening IONIQ Control (~1–2 ms instead of 2–4 seconds):**
+  - **Pre-warmed in-memory status & saved-Wi-Fi cache (`ioniqappd`):** The local backend service now starts earlier during head-unit boot and pre-warms the full vehicle, CarPlay/Android Auto, Auto-Heat, and Wi-Fi status snapshot in memory before you tap the **IONIQ Control** icon — so every toggle and status card populates immediately on open instead of sitting on *"Service offline"* while waiting for background scripts to finish.
+  - **~10× faster live status refreshes & button toggles (`ioniqapp-ctl.sh`):** Replaced ~250+ per-poll sub-script and helper process spawns (`systemctl`, 25 separate `ioniq-*.sh` invocations, 27 `awk` JSON escapes, repeated `/proc/mounts` scans, full `DMClient.log` scans, 40 MB CAN log `wc -l` counts, and idle USB `.mp4` probes) with direct in-process readers — making live refreshes and toggle updates dramatically snappier while keeping background CPU usage minimal.
+  - **Clean startup indicator & fast boot reconnect:** Shows a neutral **`Loading...`** badge during the initial millisecond handshake (never flashing a false red **`Service offline`** error on open) and retries every `0.6 s` instead of `3.5 s` if opened immediately during cold boot.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniqappd.c`:
+  - Adds a `MAP_SHARED | MAP_ANONYMOUS` `SharedCache` (`status_json` + `saved_json`) synchronized across forked HTTP workers via a kernel-released POSIX `fcntl(F_SETLKW)` lock and monotonic generation counter (`gen`).
+  - Pre-warms `status` and `wifi_saved` asynchronously (`trigger_async_warm()`, double-forked with inherited listen/client sockets closed immediately) right after `listen()` on `127.0.0.1:8787`.
+  - Serves `GET /api/status?fast=1` in `< 1 ms` (`X-Cache-Age-Ms` header) with background stale-while-revalidate whenever `age > 1000 ms`, serves `GET /api/status` within `1200 ms` and `GET /api/wifi/saved` within `120 s` directly from `SharedCache`, and atomically invalidates + re-warms `SharedCache` on every mutating `POST` so post-toggle reads never observe stale state.
+- `backend/ioniqapp-ctl.sh`, `backend/ioniq-canlog.sh`, `backend/ioniq-autoheat.sh`:
+  - Inlines Tier-1/2 status collection (`build_tier12_status_json` + `fast_read_carplay_settings`) directly inside `ioniqapp-ctl.sh` with zero `/bin/sh ioniq-*.sh` child script forks, single-pass `/proc/mounts` loading (`PROC_MOUNTS`), zero-fork `jesc_var` fast path, direct `/etc/systemd/system/multi-user.target.wants/om-iap2-boot.service` check (replacing `systemctl is-enabled`), cached `AppHomeScreen` `-et:`/`-pitch:` args (`/run/ioniqapp/home_args.cache`), `stat`-gated `DMClient.log` `last_check` cache (`/run/ioniqapp/ota.last_cache`), `/run/ioniqapp/canlog.lines` counter + `stat -c %s`, mount-gated USB `.mp4` lookup, single-pass `wpa_cli status` parsing, and skipping `iw dev wlan0 link` while SoftAP is active.
+  - Benchmarked live on `260128` `gen5w-vm` (`UNECE=1`, 0 Smack denials, 100% byte-identical JSON output): uncached `ioniqapp-ctl.sh status` dropped from `1,108 ms` to `192 ms` (`5.8×` faster on KVM, `~10–15×` on Atom Silvermont), and `GET /api/status?fast=1` dropped to `~1–2 ms`.
+- `systemd/ioniqapp-boot.sh`, `ui/IoniqControlApp.qml`:
+  - Batches `chsmack -a '_'` calls in `label_floor()` and launches `ioniqappd` / `ioniqtermd` early in `do_start()` ahead of QML bind-mounts and background watcher startups.
+  - Uses `GET /api/status?fast=1` on `Component.onCompleted` with `150 ms` silent background revalidation when `X-Cache-Age-Ms > 1200`, adds `initialLoadPending` (`tr("Loading...")`), and shortens offline `pollTimer.interval` from `3500 ms` to `600 ms`.
+</details>
+
+---
+
 ## [v2.8.12] — 2026-12-25 — Per-Seat Auto-Heat Temperature Thresholds, Full-Trip Passenger Pickup & `can1` Seat-Sensor Support
 
 - **Independent temperature thresholds for every seat (`All Seats` | `Driver` | `Passenger` | `Rear L` | `Rear R`)** *(requested by `@blfarkas` in `#20`)*:
