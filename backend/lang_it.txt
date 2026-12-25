@@ -123,3 +123,7 @@ autoheat_off=Riscaldamento automatico all'avvio disattivato (tutte le zone su Sp
 autoheat_invalid=Impostazione riscaldamento automatico non valida.
 autoheat_tested=Verifica riscaldamento all'avvio: %s
 autoheat_test_failed=Verifica riscaldamento all'avvio fallita (%s).
+autoproj_on=Apertura automatica CarPlay / Android Auto attivata (passa dalla schermata Home appena connesso al boot).
+autoproj_off=Apertura automatica CarPlay / Android Auto disattivata (resta sulla schermata Home all'avvio).
+rclimate_saved=Impostazioni clima remoto Bluelink salvate.
+rclimate_invalid=Impostazione clima remoto Bluelink non valida.

@@ -781,6 +781,10 @@ static void handle_client(int cfd) {
         action = "fastboot_enable";
     } else if (strcmp(path, "/api/fastboot/disable") == 0) {
         action = "fastboot_disable";
+    } else if (strcmp(path, "/api/autoproj/enable") == 0) {
+        action = "autoproj_enable";
+    } else if (strcmp(path, "/api/autoproj/disable") == 0) {
+        action = "autoproj_disable";
     } else if (strcmp(path, "/api/carplay/front") == 0) {
         action = "carplay_front";
     } else if (strcmp(path, "/api/precond/start") == 0) {
@@ -805,6 +809,8 @@ static void handle_client(int cfd) {
         action = "autoheat_set";
     } else if (strcmp(path, "/api/autoheat/trigger") == 0) {
         action = "autoheat_trigger";
+    } else if (strcmp(path, "/api/rclimate/set") == 0) {
+        action = "rclimate_set";
     } else if (strcmp(path, "/api/rclimate/seats") == 0) {
         action = "rclimate_seats";
     } else if (strcmp(path, "/api/rclimate/extend") == 0) {

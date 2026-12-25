@@ -4,6 +4,33 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.17] — 2026-12-25 — Reliable Auto-Heat Watcher & Passenger Door Tracking (`#20`), Auto-Open CarPlay / Android Auto on Boot (`#20`), Dedicated Climate Menu with Summer Vent-Only & Seat Ventilation (`#24`), and Full Square Corners (`addioCable#68`)
+
+- **Fixed Auto-Heat stopping after lock/unlock or ~45 seconds after boot (`#20`, reported by `@blfarkas`):**
+  - Stock Hyundai Navigation (`AppNavi`) periodically terminates processes named `CANService` during startup, which was silently killing the background Auto-Heat watcher ~45 seconds after boot (so subsequent lock/unlock + ignition cycles and `"Driver Only"` solo-climate passenger door switching no longer triggered).
+  - The Auto-Heat watcher now runs under an isolated `micommanager` D-Bus sender identity (`TestCrypto`) with an exclusive process lock so `AppNavi` never terminates it, persists live passenger/rear door openings across restarts so both automatic startup and the **`Test`** button accurately detect a boarded passenger and disable `"Driver Only"`, and verifies/retries CAN acknowledgements on **`Test`** runs too.
+- **New optional "Auto-open CarPlay / Android Auto" toggle (`#20`, suggested by `@blfarkas`):**
+  - Added **`Auto-open CarPlay / Android Auto`** under **`CarPlay & SSH`** (off by default). When enabled, **IONIQ Control** automatically switches from the Hyundai Home screen to **Apple CarPlay** or **Android Auto** once per ignition cycle as soon as wireless projection connects, without interrupting you if you already opened another screen (such as Cameras, Radio, Navigation, or Settings).
+- **Dedicated `Climate` page + Bluelink Summer Vent-Only, Seat Ventilation, Air-Intake & Min/Max Time (`#24`, requested with DLT captures by `@MMMZZZZ`):**
+  - Moved **Ignition Auto-Heat** and **Bluelink Climate** onto their own dedicated **`Climate`** tab in the left navigation rail (keeping **`Vehicle & Controls`** clean and uncluttered).
+  - **Summer Vent-Only Mode (`Off | Smart | Always`):** Flushes a hot parked cabin using outside fresh air with the **A/C compressor and PTC heater turned OFF** (`Smart` runs fresh-air ventilation on normal non-heating Bluelink starts while automatically preserving full A/C when you tap **Max Cooling (`LO`)** and full heat on **Max Heating / Defrost**).
+  - **Front Seat Ventilation (`Off | Low | Med | High`):** Automatically turns on front ventilated seats during summer cooling and Vent-Only remote starts (releasing the `0x04A2` CAN button cleanly and turning seats off when climatization ends).
+  - **Air Intake / Recirculation (`Stock | Fresh Air | Recirculate`):** Optionally forces outside fresh air or closed recirculation during Bluelink remote climate.
+  - **Climatization Time (`Min / Max`, `5–45 min`):** Enforces a minimum and maximum remote-climate runtime (`5–45 min` in 5-minute steps), stopping early once the cabin's `AUTO` blower settles after `Min` minutes or stopping cleanly at `Max` minutes.
+- **Complete CarPlay Square Corners configuration (`addioCable#68`, reported by `@MMMZZZZ`):**
+  - Selecting **`Square`** for CarPlay display corners now writes `masks=1`, `viewarea=1`, and `feature=1` together so iOS negotiates full edge-to-edge rectangular rendering without black corner triangles.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-autoheat.sh`, `backend/ioniq-autoheat.c`: Stages the watcher binary at `/run/ioniqapp/TestCrypto` (satisfying `micommanager_userspace` `0xa627` D-Bus sender basename check without colliding with `AppNavi`'s `/navi/Bin/CANService` lifecycle), acquires an exclusive non-blocking `flock()` on `/run/ioniqapp/autoheat.lock`, persists live door-open bitmasks to `/run/ioniqapp/autoheat.doors` (`door_tracker_save()` / `door_tracker_load()`, covered by `--selftest`), and enables the 850 ms CAN feedback readback + retry on `manual_test`.
+- `backend/ioniq-autoproj.sh`, `systemd/ioniqapp-boot.sh`: Polls `/run/iap2bt/state` (`tunnel_carplay_start_sent` / `aa_projection_active`), `/run/iap2bt/aa.active`, and `/proc/net/tcp*` (`:7000` / `:5288`) once per ignition cycle and invokes `com.lge.car.appmgr` `ShowFullScreen` (`110`/`41` CarPlay or `111`/`42` Android Auto) strictly while `/dev/shm/ask_drawing_application` is `APP_HOME` (`11`).
+- `backend/ioniq-rclimate.sh`: Implements `/rw_data/ioniqapp/rclimate.conf` (with legacy `rclimate_seats`/`rclimate_extend` sync), stages `busctl` at `/run/ioniqapp/rcbus/TestCrypto`, drives verified 3DHigh `AppHomeScreen` M-CAN frames (`0x049F` manual blower `((step+1)<<4)|0x0F`, A/C OFF `d5=0x3F`, Fresh/Recirc `d4=0xF3/0xF7`; `0x04A0` PTC HEAT OFF `d2=0xF7`; `0x04A2` Seat Vent `0x33/0x44/0x55` & Seat Heat `0x66/0x77/0x88` + `0xFF` release), monitors DATC `0x384` blower taper (`<= 2`) between `min_min` and `max_min`, and executes `TmsRemoteApp`'s `0x039B` stop sequence at `max_min`.
+- `backend/ioniqappd.c`, `backend/ioniqapp-ctl.sh`, `ui/IoniqControlApp.qml`, `ui/lang_*.js`, `backend/lang_*.txt`: Adds `/api/autoproj/{enable,disable}` and `/api/rclimate/set`, fixes `/run/ioniqapp/autoheat.last` lookup in `fast_build_autoheat_json()`, splits **Climate** into Tab 1 (`Ignition Auto-Heat` + `Bluelink Climate`), updates `cmd_carplay_corners()` (`masks=1\nviewarea=1\nfeature=1`), and passes `check_i18n.py` across all 6 languages (`de`, `en`, `fr`, `it`, `sv`, `tr`).
+</details>
+
+---
+
 ## [v2.8.16] — 2026-12-25 — Context-Aware Per-Seat Auto-Heat Controls & Instant Zero-Popup Temperature Stepping (`#20`)
 
 - **Seat-accurate threshold controls (`#20`, reported by `@blfarkas`):**

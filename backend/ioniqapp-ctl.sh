@@ -374,6 +374,37 @@ cmd_confirm_disable() {
     printf '{"ok":true,"skip_enabled":false,"message":"%s"}\n' "$(msg confirm_off)"
 }
 
+autoproj_enabled() {
+    [ -f "$BASE/auto_projection" ]
+}
+
+cmd_autoproj_enable() {
+    _h_ap=$(helper_path ioniq-autoproj.sh)
+    if [ -x "$_h_ap" ]; then
+        /bin/sh "$_h_ap" on >/dev/null 2>&1 || true
+    else
+        mkdir -p "$BASE" 2>/dev/null || true
+        printf '1\n' > "$BASE/auto_projection"
+        chmod 644 "$BASE/auto_projection" 2>/dev/null || true
+        chsmack -a '_' "$BASE/auto_projection" 2>/dev/null || true
+    fi
+    sync 2>/dev/null || true
+    log "autoproj_enable: auto_projection enabled"
+    printf '{"ok":true,"enabled":true,"message":"%s"}\n' "$(msg autoproj_on)"
+}
+
+cmd_autoproj_disable() {
+    _h_ap=$(helper_path ioniq-autoproj.sh)
+    if [ -x "$_h_ap" ]; then
+        /bin/sh "$_h_ap" off >/dev/null 2>&1 || true
+    else
+        rm -f "$BASE/auto_projection" 2>/dev/null || true
+    fi
+    sync 2>/dev/null || true
+    log "autoproj_disable: auto_projection disabled"
+    printf '{"ok":true,"enabled":false,"message":"%s"}\n' "$(msg autoproj_off)"
+}
+
 # ============================================================================
 # SHARED TIER 1 + TIER 2 FEATURES (Vehicle, Status Bar, OTA, Star Key, Logs, CAN, USB)
 # ============================================================================
@@ -470,10 +501,10 @@ autoheat_pid_running() {
     kill -0 "$_ahp" 2>/dev/null || return 1
     if [ -r "/proc/$_ahp/comm" ]; then
         read_token "/proc/$_ahp/comm" _ahc
-        case "$_ahc" in CANService|ioniq-autoheat) return 0 ;; esac
+        case "$_ahc" in TestCrypto|CANService|ioniq-autoheat) return 0 ;; esac
     fi
     if [ -r "/proc/$_ahp/cmdline" ]; then
-        tr '\0' ' ' < "/proc/$_ahp/cmdline" 2>/dev/null | grep -qE '(CANService|ioniq-autoheat).*watch' || return 1
+        tr '\0' ' ' < "/proc/$_ahp/cmdline" 2>/dev/null | grep -qE '(TestCrypto|CANService|ioniq-autoheat).*watch' || return 1
     fi
     return 0
 }
@@ -704,7 +735,10 @@ fast_build_autoheat_json() {
     _ah_w=false
     autoheat_pid_running "$RUN_IQ/autoheat.pgid" && _ah_w=true
     _ah_le="none"
-    if [ -r "$LOG_DIR/autoheat.last" ]; then
+    if [ -r "$RUN_IQ/autoheat.last" ]; then
+        read_first_line "$RUN_IQ/autoheat.last" _ah_le_raw
+        [ -n "$_ah_le_raw" ] && _ah_le="$_ah_le_raw"
+    elif [ -r "$LOG_DIR/autoheat.last" ]; then
         read_first_line "$LOG_DIR/autoheat.last" _ah_le_raw
         [ -n "$_ah_le_raw" ] && _ah_le="$_ah_le_raw"
     fi
@@ -856,17 +890,43 @@ build_tier12_status_json() {
 
     fast_build_autoheat_json
 
-    rc_seats="off"
+    rc_seats="off"; rc_vent="off"; rc_vonly="off"; rc_vfan=4; rc_recirc="stock"
+    rc_minm=15; rc_maxm=15; rc_ext="0"; rc_log=false
     if [ -r "$BASE/rclimate_seats" ]; then
         read_token "$BASE/rclimate_seats" _rcs
         case "$_rcs" in 6|7|8) rc_seats="$_rcs" ;; esac
     fi
-    rc_ext="0"
     if [ -r "$BASE/rclimate_extend" ]; then
         read_token "$BASE/rclimate_extend" _rce
-        case "$_rce" in 1|2) rc_ext="$_rce" ;; esac
+        case "$_rce" in
+            1) rc_ext="1"; rc_minm=30; rc_maxm=30 ;;
+            2) rc_ext="2"; rc_minm=45; rc_maxm=45 ;;
+        esac
     fi
-    rc_log=false; [ -f "$BASE/rclimate_log" ] && rc_log=true
+    [ -f "$BASE/rclimate_log" ] && rc_log=true
+    if [ -r "$BASE/rclimate.conf" ]; then
+        while IFS='=' read -r _rk _rv || [ -n "${_rk:-}" ]; do
+            strip_ws_var _rk
+            strip_ws_var _rv
+            case "$_rk" in
+                ''|'#'*) ;;
+                seats_heat|seats) case "$_rv" in 6|7|8) rc_seats="$_rv" ;; *) rc_seats="off" ;; esac ;;
+                seats_vent)       case "$_rv" in 3|4|5) rc_vent="$_rv" ;; *) rc_vent="off" ;; esac ;;
+                vent_only)        case "$_rv" in smart|always) rc_vonly="$_rv" ;; *) rc_vonly="off" ;; esac ;;
+                vent_fan)         case "$_rv" in [1-8]) rc_vfan="$_rv" ;; esac ;;
+                recirc)           case "$_rv" in fresh|recirc) rc_recirc="$_rv" ;; *) rc_recirc="stock" ;; esac ;;
+                min_min)          case "$_rv" in [0-9]|[0-9][0-9]) rc_minm="$_rv" ;; esac ;;
+                max_min)          case "$_rv" in [0-9]|[0-9][0-9]) rc_maxm="$_rv" ;; esac ;;
+                log)              case "$_rv" in on|1|true) rc_log=true ;; *) rc_log=false ;; esac ;;
+            esac
+        done < "$BASE/rclimate.conf"
+        [ "$rc_minm" -lt 5 ] && rc_minm=5; [ "$rc_minm" -gt 45 ] && rc_minm=45
+        [ "$rc_maxm" -lt 5 ] && rc_maxm=5; [ "$rc_maxm" -gt 45 ] && rc_maxm=45
+        [ "$rc_maxm" -lt "$rc_minm" ] && rc_maxm=$rc_minm
+        if [ "$rc_maxm" -gt 30 ]; then rc_ext="2"
+        elif [ "$rc_maxm" -gt 15 ]; then rc_ext="1"
+        else rc_ext="0"; fi
+    fi
     rc_w=false; pidfile_running "$RUN_IQ/rclimate.pgid" "ioniq-rclimate" && rc_w=true
 
     sb_en=false; statusbar_enabled && sb_en=true
@@ -917,6 +977,8 @@ build_tier12_status_json() {
     if [ -f /run/om_navlate.held ] || mounts_has_target "/navi/Bin/AppNavi.sign"; then
         fb_act=true
     fi
+    ap_en=false; autoproj_enabled && ap_en=true
+    ap_w=false; pidfile_running "$RUN_IQ/autoproj.pgid" "ioniq-autoproj" && ap_w=true
 
     jesc_var ota_cl
     jesc_var ota_last
@@ -925,21 +987,25 @@ build_tier12_status_json() {
     jesc_var sli_mode
     jesc_var sli_last
     jesc_var rc_seats
+    jesc_var rc_vent
+    jesc_var rc_vonly
+    jesc_var rc_recirc
     jesc_var rc_ext
     jesc_var ep_sl
     jesc_var can_file
     jesc_var bl_preset
     jesc_var bl_usb
 
-    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"elapsed_s":%d,"max_s":1800},"fastboot":{"enabled":%s,"active":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"starkey":{"mode":"%s","wheel_mode":"%s","watcher":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
+    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"elapsed_s":%d,"max_s":1800},"fastboot":{"enabled":%s,"active":%s},"autoproj":{"enabled":%s,"watcher":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"starkey":{"mode":"%s","wheel_mode":"%s","watcher":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","seats_vent":"%s","vent_only":"%s","vent_fan":%d,"recirc":"%s","min_min":%d,"max_min":%d,"extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
         "$VEHICLE_SETTING" "$VEHICLE_TYPE" "$VEHICLE_EV" "$VEH_PITCH" \
         "$pc_run" "$pc_el" \
         "$fb_en" "$fb_act" \
+        "$ap_en" "$ap_w" \
         "$ota_en" "$ota_w" "$ota_cl" "$ota_last" \
         "$sk_mode" "$sk_wheel" "$sk_w" \
         "$sli_mode" "$sli_w" "$sli_last" \
         "$AH_JSON" \
-        "$rc_seats" "$rc_ext" "$rc_log" "$rc_w" \
+        "$rc_seats" "$rc_vent" "$rc_vonly" "$rc_vfan" "$rc_recirc" "$rc_minm" "$rc_maxm" "$rc_ext" "$rc_log" "$rc_w" \
         "$sb_en" "$sb_bd" \
         "$ep_en" "$ep_bd" "$ep_sl" \
         "$can_run" "$can_file" "$can_lines" "$can_size" \
@@ -1550,10 +1616,10 @@ cmd_carplay_corners() {
             _m=$(msg cp_corners_rounded)
             ;;
         square)
-            printf 'masks=1\n' > /rw_data/om/iap2/corners.conf
+            printf 'masks=1\nviewarea=1\nfeature=1\n' > /rw_data/om/iap2/corners.conf
             chmod 644 /rw_data/om/iap2/corners.conf 2>/dev/null || true
             chsmack -a '*' /rw_data/om/iap2/corners.conf 2>/dev/null || true
-            printf 'masks=1\n' > "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
+            printf 'masks=1\nviewarea=1\nfeature=1\n' > "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
             chmod 644 "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
             chsmack -a '*' "$IAP2_RUN/cpaac.corners" 2>/dev/null || true
             _m=$(msg cp_corners_square)
@@ -1894,6 +1960,30 @@ cmd_autoheat_trigger() {
             ;;
         *)
             printf '{"ok":true,"result":"%s","message":"%s"}\n' "$(jesc "$_res")" "$(msg autoheat_tested "$(jesc "$_res")")"
+            ;;
+    esac
+}
+
+cmd_rclimate_set() {
+    _h=$(helper_path ioniq-rclimate.sh)
+    _raw=${IQ_EXTRA:-}
+    if [ -z "$_raw" ]; then
+        printf '{"ok":false,"error":"invalid_rclimate","message":"%s"}\n' "$(msg rclimate_invalid)"
+        return
+    fi
+    case "$_raw" in
+        *min_min=*|*max_min=*|*extend=1*|*extend=2*)
+            require_ev || return
+            ;;
+    esac
+    _res=$(/bin/sh "$_h" set "$_raw" 2>/dev/null || echo "err:invalid")
+    case "$_res" in
+        '{'*'}')
+            log "rclimate_set: $_raw -> $_res"
+            printf '{"ok":true,"rclimate":%s,"message":"%s"}\n' "$_res" "$(msg rclimate_saved)"
+            ;;
+        *)
+            printf '{"ok":false,"error":"invalid_rclimate","message":"%s"}\n' "$(msg rclimate_invalid)"
             ;;
     esac
 }
@@ -4285,6 +4375,8 @@ case "$ACTION" in
     confirm_disable)       cmd_confirm_disable ;;
     fastboot_enable)       cmd_fastboot_enable ;;
     fastboot_disable)      cmd_fastboot_disable ;;
+    autoproj_enable)       cmd_autoproj_enable ;;
+    autoproj_disable)      cmd_autoproj_disable ;;
     carplay_front)         cmd_carplay_front ;;
     precond_start)         cmd_precond_start ;;
     precond_stop)          cmd_precond_stop ;;
@@ -4297,6 +4389,7 @@ case "$ACTION" in
     sli_trigger)           cmd_sli_trigger ;;
     autoheat_set)          cmd_autoheat_set ;;
     autoheat_trigger)      cmd_autoheat_trigger ;;
+    rclimate_set)          cmd_rclimate_set ;;
     rclimate_seats)        cmd_rclimate_seats ;;
     rclimate_extend)       cmd_rclimate_extend ;;
     rclimate_log)          cmd_rclimate_log ;;

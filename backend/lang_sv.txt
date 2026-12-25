@@ -123,3 +123,7 @@ autoheat_off=Autovärme vid tändning inaktiverad (alla zoner satta på Av).
 autoheat_invalid=Ogiltig inställning för autovärme.
 autoheat_tested=Test av autovärme vid start: %s
 autoheat_test_failed=Test av autovärme misslyckades (%s).
+autoproj_on=Öppna CarPlay / Android Auto automatiskt aktiverat (växlar från hemskärmen efter start).
+autoproj_off=Öppna CarPlay / Android Auto automatiskt inaktiverat (stannar på hemskärmen efter start).
+rclimate_saved=Inställningar för Bluelink fjärrklimat sparade.
+rclimate_invalid=Ogiltig inställning för Bluelink fjärrklimat.

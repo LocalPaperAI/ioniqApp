@@ -540,6 +540,7 @@ do_start() {
     [ -x "$BASE/bin/ioniq-rclimate.sh" ] && /bin/sh "$BASE/bin/ioniq-rclimate.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-sli.sh" ] && /bin/sh "$BASE/bin/ioniq-sli.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-autoheat.sh" ] && /bin/sh "$BASE/bin/ioniq-autoheat.sh" restart >/dev/null 2>&1 || true
+    [ -x "$BASE/bin/ioniq-autoproj.sh" ] && /bin/sh "$BASE/bin/ioniq-autoproj.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-evpanel.sh" ] && /bin/sh "$BASE/bin/ioniq-evpanel.sh" restart >/dev/null 2>&1 || true
     return 0
 }
@@ -567,7 +568,7 @@ do_stop() {
     pkill -9 -x ioniqtermd 2>/dev/null || true
 
     # Stop Tier 1/2 background watchers & active sessions cleanly
-    for _pf in /run/ioniqapp/ota.pgid /run/ioniqapp/starkey.pgid /run/ioniqapp/rclimate.pgid /run/ioniqapp/sli.pgid /run/ioniqapp/autoheat.pgid /run/ioniqapp/evpanel.pgid /run/ioniqapp/precond.pid /run/ioniqapp/canlog.pid; do
+    for _pf in /run/ioniqapp/ota.pgid /run/ioniqapp/starkey.pgid /run/ioniqapp/rclimate.pgid /run/ioniqapp/sli.pgid /run/ioniqapp/autoheat.pgid /run/ioniqapp/autoproj.pgid /run/ioniqapp/evpanel.pgid /run/ioniqapp/precond.pid /run/ioniqapp/canlog.pid; do
         if [ -f "$_pf" ]; then
             _p=$(cat "$_pf" 2>/dev/null || echo "")
             [ -n "$_p" ] && { kill -TERM "-$_p" 2>/dev/null || kill "$_p" 2>/dev/null || true; }
@@ -577,6 +578,7 @@ do_stop() {
 
     [ -x "$BASE/bin/ioniq-sli.sh" ] && /bin/sh "$BASE/bin/ioniq-sli.sh" stop >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-autoheat.sh" ] && /bin/sh "$BASE/bin/ioniq-autoheat.sh" stop >/dev/null 2>&1 || true
+    [ -x "$BASE/bin/ioniq-autoproj.sh" ] && /bin/sh "$BASE/bin/ioniq-autoproj.sh" stop >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-evpanel.sh" ] && /bin/sh "$BASE/bin/ioniq-evpanel.sh" stop >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-fastboot.sh" ] && /bin/sh "$BASE/bin/ioniq-fastboot.sh" release >/dev/null 2>&1 || true
     unbind_all_home

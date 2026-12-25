@@ -123,3 +123,7 @@ autoheat_off=Ignition auto-heat disabled (all zones set to Off).
 autoheat_invalid=Invalid ignition auto-heat setting.
 autoheat_tested=Ignition auto-heat check: %s
 autoheat_test_failed=Ignition auto-heat check failed (%s).
+autoproj_on=Auto-open CarPlay / Android Auto enabled (switches automatically from Home screen after boot).
+autoproj_off=Auto-open CarPlay / Android Auto disabled (stays on Home screen after boot).
+rclimate_saved=Bluelink remote climate settings saved.
+rclimate_invalid=Invalid Bluelink remote climate setting.

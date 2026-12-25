@@ -13,9 +13,10 @@
 #   drv_t1..3 / pas_t1..3 / rl_t1..3 / rr_t1..3  (Independent per-seat Low / Med / High °C)
 #   t_wheel=10               (Steering Wheel ON   below this outside °C, -25..25)
 #
-# Stages the static ioniq-autoheat binary to /run/ioniqapp/CANService ONLY while enabled so
-# /proc/<pid>/exe satisfies micommanager_userspace's D-Bus sender check without colliding with
-# /tmp/CANService (iap2vs), /run/ioniqapp/AppHomeScreen (ioniq-sli.sh), or `pidof AppHomeScreen`.
+# Stages the static ioniq-autoheat binary to /run/ioniqapp/TestCrypto ONLY while enabled so
+# /proc/<pid>/exe satisfies micommanager_userspace's D-Bus sender whitelist without colliding with
+# /navi/Bin/CANService (AppNavi kills all CANService processes on launch), /tmp/CANService (iap2vs),
+# /run/ioniqapp/AppHomeScreen (ioniq-sli.sh), or `pidof AppHomeScreen`.
 #
 # Usage: ioniq-autoheat.sh {get|json|set <k=v>...|preset <off|driver|all_doors>|trigger|probe|watcher_state|last_event|restart|stop}
 set -u
@@ -32,7 +33,8 @@ CONF="$BASE/autoheat.conf"
 LOG="$LOGDIR/autoheat.log"
 PGF="$RUNDIR/autoheat.pgid"
 LASTF="$RUNDIR/autoheat.last"
-STAGE_BIN="$RUNDIR/CANService"
+STAGE_BIN="$RUNDIR/TestCrypto"
+LEGACY_STAGE_BIN="$RUNDIR/CANService"
 
 SELF_DIR=${0%/*}
 SRC_BIN="$BASE/bin/ioniq-autoheat"
@@ -245,7 +247,7 @@ is_running() {
     case "$_p" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$_p" 2>/dev/null || return 1
     if [ -r "/proc/$_p/cmdline" ]; then
-        tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -qE '(CANService|ioniq-autoheat).*watch' || return 1
+        tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null | grep -qE '(TestCrypto|CANService|ioniq-autoheat).*watch' || return 1
     fi
     return 0
 }
@@ -253,6 +255,7 @@ is_running() {
 stage_binary() {
     [ -x "$SRC_BIN" ] || return 1
     mkdir -p "$RUNDIR" 2>/dev/null || return 1
+    rm -f "$LEGACY_STAGE_BIN" 2>/dev/null || true
     if [ ! -x "$STAGE_BIN" ] || ! cmp -s "$SRC_BIN" "$STAGE_BIN" 2>/dev/null; then
         cp -f "$SRC_BIN" "$STAGE_BIN.tmp.$$" 2>/dev/null || return 1
         chmod 755 "$STAGE_BIN.tmp.$$" 2>/dev/null || true
@@ -301,7 +304,7 @@ stop_watcher() {
         fi
         rm -f "$PGF" 2>/dev/null || true
     fi
-    rm -f "$STAGE_BIN" 2>/dev/null || true
+    rm -f "$STAGE_BIN" "$LEGACY_STAGE_BIN" 2>/dev/null || true
 }
 
 get_last_event() {

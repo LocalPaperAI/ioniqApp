@@ -123,3 +123,7 @@ autoheat_off=Auto-Heizung bei Zuendung deaktiviert (alle Zonen auf Aus).
 autoheat_invalid=Ungueltige Einstellung fuer Auto-Heizung.
 autoheat_tested=Auto-Heizung Test: %s
 autoheat_test_failed=Auto-Heizung Test fehlgeschlagen (%s).
+autoproj_on=Auto-Start auf CarPlay / Android Auto aktiviert (wechselt nach dem Boot automatisch vom Startbildschirm).
+autoproj_off=Auto-Start auf CarPlay / Android Auto deaktiviert (bleibt nach dem Boot auf dem Startbildschirm).
+rclimate_saved=Bluelink-Standklimatisierung gespeichert.
+rclimate_invalid=Ungueltige Einstellung fuer Bluelink-Standklimatisierung.

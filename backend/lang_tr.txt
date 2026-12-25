@@ -123,3 +123,7 @@ autoheat_off=Kontakla otomatik ısıtma devre dışı (tüm bölgeler Kapalı).
 autoheat_invalid=Geçersiz otomatik ısıtma ayarı.
 autoheat_tested=Kontakla otomatik ısıtma testi: %s
 autoheat_test_failed=Kontakla otomatik ısıtma testi başarısız (%s).
+autoproj_on=CarPlay / Android Auto otomatik açma etkinleştirildi (açılışta bağlantı kurulunca ana ekrandan geçer).
+autoproj_off=CarPlay / Android Auto otomatik açma devre dışı (açılışta ana ekranda kalır).
+rclimate_saved=Bluelink uzaktan klima ayarları kaydedildi.
+rclimate_invalid=Geçersiz Bluelink uzaktan klima ayarı.

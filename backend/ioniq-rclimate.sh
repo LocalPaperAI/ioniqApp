@@ -1,14 +1,23 @@
 #!/bin/sh
-# ioniq-rclimate.sh - Bluelink Remote Climate helper for Gen5W_L (3GEN / 2GEN EV):
-#   1. Front seat auto-heat (CAN 0x4A2 via micom UART) on cold Bluelink start.
-#   2. Auto-extend parked & locked remote cabin climate (1x stock | 2x | 3x cycles) by
-#      capturing TmsRemoteApp's exact Cycle-1 C-CAN HVAC frame (TMU11 0x039B / 0x0596) and
-#      replaying TmsRemoteApp's Micom D-Bus wakeup + hold sequence on natural IGN3 expiry,
-#      with immediate safety cancel on Bluelink stop, door/trunk/hood open, unlock, ACC/IGN/READY,
-#      low HV battery SoC (< 20%), VCU refusal, or 16-minute per-cycle timeout.
-#   3. Optional DLT trace logger to /rw_data/ioniqapp/logs/remote-climate.log.
+# ioniq-rclimate.sh - Bluelink Remote Climate v2 controller & watcher for Gen5W_L (3GEN / 2GEN EV):
+#   1. Front seat auto-heating (CAN 0x04A2 states 6/7/8) on cold/heating Bluelink starts.
+#   2. Front seat auto-ventilation (CAN 0x04A2 states 3/4/5) on warm/cooling & Vent-Only starts.
+#   3. Summer "Vent-Only" mode (no PTC heater, no A/C compressor, Fresh Air intake, blower step 4):
+#        - off:    stock Bluelink climate
+#        - smart:  normal non-heating/non-LO Bluelink starts run Vent-Only (+ Seat Ventilation),
+#                  while Bluelink "Max Cooling" (LO / 17.0 C, tempvalue <= 0x06) keeps full A/C
+#                  and "Max Heating" (heating1 != 0 or defrost != 0) keeps full heating
+#        - always: every non-defrost remote start runs Vent-Only (+ Seat Ventilation)
+#   4. Air-intake / Recirculation override (stock | fresh | recirc via 0x049F d4 = 0xF3 / 0xF7).
+#   5. Configurable Min / Max climatization duration (5..45 min, step 5):
+#        - Auto-extends up to Max minutes while parked & locked (HV SoC >= 20%) using TmsRemoteApp's
+#          exact Cycle-1 C-CAN HVAC frame (TMU11 0x039B / 0x0596) + Micom wakeup sequence.
+#        - Between Min and Max minutes (when not in fixed manual Vent-Only mode), checks live DATC
+#          AUTO blower taper (<= 2) to stop extending once the cabin target has settled.
+#        - Stops cleanly via TmsRemoteApp's stop sequence when Max minutes is reached (including <15m).
+#   6. Optional DLT trace logger to /rw_data/ioniqapp/logs/remote-climate.log.
 #
-# Usage: ioniq-rclimate.sh {seats off|6|7|8 | extend 0|1|2|off | log on|off | seatstate | extendstate | logstate | watcher_state | watch | restart}
+# Usage: ioniq-rclimate.sh {get|json|set <k=v>...|seats off|6|7|8|vent_seats off|3|4|5|extend 0|1|2|off|log on|off|seatstate|extendstate|logstate|watcher_state|sim_once|watch|restart}
 set -u
 
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
@@ -22,6 +31,7 @@ DLT=${IONIQAPP_DLTDIR:-/log_data/dltlog}
 TTY=${IONIQAPP_TTY:-/dev/ttyS1}
 mkdir -p "$LOGDIR" "$RUNDIR" 2>/dev/null || { LOGDIR=/tmp; RUNDIR=/tmp; }
 
+CONF="$BASE/rclimate.conf"
 LOG="$LOGDIR/remote-climate.log"
 LOG_FLAG="$BASE/rclimate_log"
 SEAT_FLAG="$BASE/rclimate_seats"
@@ -33,13 +43,16 @@ ST="$RUNDIR/rclimate.st"
 ST_TS="$RUNDIR/rclimate.st_ts"
 NEW="$RUNDIR/rclimate.new"
 EXT_ACTF="$RUNDIR/rclimate.ext_active"
-BUSCTL_STAGE="$RUNDIR/TmsRemoteApp"
+# Stage busctl inside a dedicated subdir as TestCrypto so /proc/<pid>/exe basename satisfies
+# micommanager_userspace's D-Bus whitelist without colliding with TmsRemoteApp or /run/ioniqapp/TestCrypto.
+BUSCTL_DIR="$RUNDIR/rcbus"
+BUSCTL_STAGE="$BUSCTL_DIR/TestCrypto"
 
 MIN_CYCLE_S=${IONIQAPP_MIN_CYCLE_S:-120}
 MAX_EXT_S=${IONIQAPP_MAX_EXT_S:-960}
 IGN3_CONFIRM_S=${IONIQAPP_IGN3_CONFIRM_S:-30}
 
-PAT='\[RSC\]|\[REQUEST\]|\[Climate\]|\[POWER\]|\[CAR_IF\]|SHVU|SeatHeat|seatheatopt|HeatVent|Seat/Vent|RemoteService|Teleheating|TeleSeat|OBC_WakeUP|EV_MMCanOBCWakeup|SetTMU|04 a2 08|00 3d 08'
+PAT='\[RSC\]|\[REQUEST\]|\[Climate\]|\[POWER\]|\[CAR_IF\]|SHVU|SeatHeat|seatheatopt|HeatVent|Seat/Vent|RemoteService|Teleheating|TeleSeat|OBC_WakeUP|EV_MMCanOBCWakeup|SetTMU|04 a2 08|04 a0 08|04 9f 08|00 3d 08'
 
 smack_open() {
     command -v chsmack >/dev/null 2>&1 && chsmack -a '_' "$@" 2>/dev/null || true
@@ -59,6 +72,11 @@ sleep_s() {
     sleep "$1" 2>/dev/null || true
 }
 
+sleep_pulse() {
+    [ "${IONIQAPP_FAST_SIM:-0}" = "1" ] && return 0
+    sleep 0.2 2>/dev/null || sleep 1
+}
+
 log_rc() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$*" >> "$LOG" 2>/dev/null || true
     smack_open "$LOG"
@@ -74,48 +92,217 @@ trim_log() {
 
 is_running() {
     [ -f "$PGF" ] || return 1
-    _p=$(cat "$PGF" 2>/dev/null || echo "")
-    [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null || return 1
+    _p=$(tr -d '\r\n ' < "$PGF" 2>/dev/null || echo "")
+    case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+    kill -0 "$_p" 2>/dev/null || return 1
     if [ -r "/proc/$_p/cmdline" ]; then
         grep -q 'ioniq-rclimate' "/proc/$_p/cmdline" 2>/dev/null || return 1
     fi
     return 0
 }
 
-seat_level() {
-    [ -f "$SEAT_FLAG" ] || { echo "off"; return; }
-    case "$(tr -d '\r\n ' < "$SEAT_FLAG" 2>/dev/null)" in
-        6) echo "6" ;;
-        7) echo "7" ;;
-        8) echo "8" ;;
+# ============================================================================
+# Configuration (rclimate.conf + seamless legacy marker compatibility)
+# ============================================================================
+RC_SEATS_HEAT="off"   # off | 6 | 7 | 8
+RC_SEATS_VENT="off"   # off | 3 | 4 | 5
+RC_VENT_ONLY="off"    # off | smart | always
+RC_VENT_FAN=4         # 1..8 (default 4)
+RC_RECIRC="stock"     # stock | fresh | recirc
+RC_MIN_MIN=15         # 5..45 (step 5)
+RC_MAX_MIN=15         # 5..45 (step 5, >= RC_MIN_MIN)
+RC_LOG="off"          # off | on
+
+_RC_CR=$(printf '\r')
+strip_ws_into() {
+    _sw=$1
+    _sw=${_sw%"$_RC_CR"}
+    while :; do
+        case "$_sw" in ' '*|'	'*|"$_RC_CR"*) _sw=${_sw#?} ;; *) break ;; esac
+    done
+    while :; do
+        case "$_sw" in *' '|*'	'|*"$_RC_CR") _sw=${_sw%?} ;; *) break ;; esac
+    done
+    eval "$2=\$_sw"
+}
+
+norm_heat_seat() {
+    case "${1:-off}" in 6|7|8) echo "$1" ;; *) echo "off" ;; esac
+}
+
+norm_vent_seat() {
+    case "${1:-off}" in 3|4|5) echo "$1" ;; *) echo "off" ;; esac
+}
+
+norm_vent_only() {
+    case "$(printf '%s' "${1:-off}" | tr 'A-Z' 'a-z')" in
+        smart|auto) echo "smart" ;;
+        always|on|1) echo "always" ;;
         *) echo "off" ;;
     esac
 }
 
-extend_cycles() {
-    [ -f "$EXT_FLAG" ] || { echo "0"; return; }
-    case "$(tr -d '\r\n ' < "$EXT_FLAG" 2>/dev/null)" in
-        1) echo "1" ;;
-        2) echo "2" ;;
-        *) echo "0" ;;
+norm_recirc() {
+    case "$(printf '%s' "${1:-stock}" | tr 'A-Z' 'a-z')" in
+        fresh|off|0) echo "fresh" ;;
+        recirc|on|1) echo "recirc" ;;
+        *) echo "stock" ;;
     esac
 }
 
+clamp_minutes() {
+    _m=${1:-15}
+    case "$_m" in ''|*[!0-9]*) _m=${2:-15} ;; esac
+    [ "$_m" -lt 5 ] && _m=5
+    [ "$_m" -gt 45 ] && _m=45
+    echo "$_m"
+}
+
+clamp_fan() {
+    _f=${1:-4}
+    case "$_f" in ''|*[!0-9]*) _f=4 ;; esac
+    [ "$_f" -lt 1 ] && _f=1
+    [ "$_f" -gt 8 ] && _f=8
+    echo "$_f"
+}
+
+load_conf() {
+    RC_SEATS_HEAT="off"
+    RC_SEATS_VENT="off"
+    RC_VENT_ONLY="off"
+    RC_VENT_FAN=4
+    RC_RECIRC="stock"
+    RC_MIN_MIN=15
+    RC_MAX_MIN=15
+    RC_LOG="off"
+
+    # Seed from legacy marker files first so existing installs preserve all preferences
+    if [ -f "$SEAT_FLAG" ]; then
+        RC_SEATS_HEAT=$(norm_heat_seat "$(tr -d '\r\n ' < "$SEAT_FLAG" 2>/dev/null)")
+    fi
+    if [ -f "$EXT_FLAG" ]; then
+        case "$(tr -d '\r\n ' < "$EXT_FLAG" 2>/dev/null)" in
+            1) RC_MIN_MIN=30; RC_MAX_MIN=30 ;;
+            2) RC_MIN_MIN=45; RC_MAX_MIN=45 ;;
+        esac
+    fi
+    [ -f "$LOG_FLAG" ] && RC_LOG="on"
+
+    if [ -f "$CONF" ]; then
+        while IFS='=' read -r _k _v || [ -n "${_k:-}" ]; do
+            strip_ws_into "${_k:-}" _k
+            strip_ws_into "${_v:-}" _v
+            case "$_k" in
+                ''|'#'*) ;;
+                seats_heat|seats) RC_SEATS_HEAT=$(norm_heat_seat "$_v") ;;
+                seats_vent)       RC_SEATS_VENT=$(norm_vent_seat "$_v") ;;
+                vent_only)        RC_VENT_ONLY=$(norm_vent_only "$_v") ;;
+                vent_fan)         RC_VENT_FAN=$(clamp_fan "$_v") ;;
+                recirc)           RC_RECIRC=$(norm_recirc "$_v") ;;
+                min_min)          RC_MIN_MIN=$(clamp_minutes "$_v" 15) ;;
+                max_min)          RC_MAX_MIN=$(clamp_minutes "$_v" 15) ;;
+                log)
+                    case "$(printf '%s' "$_v" | tr 'A-Z' 'a-z')" in
+                        on|1|true) RC_LOG="on" ;;
+                        *)         RC_LOG="off" ;;
+                    esac
+                    ;;
+            esac
+        done < "$CONF"
+    fi
+    [ "$RC_MAX_MIN" -lt "$RC_MIN_MIN" ] && RC_MAX_MIN=$RC_MIN_MIN
+    return 0
+}
+
+derived_extend_cycles() {
+    if [ "$RC_MAX_MIN" -gt 30 ]; then
+        echo "2"
+    elif [ "$RC_MAX_MIN" -gt 15 ]; then
+        echo "1"
+    else
+        echo "0"
+    fi
+}
+
+save_conf() {
+    mkdir -p "$BASE" 2>/dev/null || true
+    [ "$RC_MAX_MIN" -lt "$RC_MIN_MIN" ] && RC_MAX_MIN=$RC_MIN_MIN
+    _tmp="$CONF.tmp.$$"
+    cat > "$_tmp" <<EOF
+seats_heat=$RC_SEATS_HEAT
+seats_vent=$RC_SEATS_VENT
+vent_only=$RC_VENT_ONLY
+vent_fan=$RC_VENT_FAN
+recirc=$RC_RECIRC
+min_min=$RC_MIN_MIN
+max_min=$RC_MAX_MIN
+log=$RC_LOG
+EOF
+    chmod 644 "$_tmp" 2>/dev/null || true
+    smack_open "$_tmp"
+    mv -f "$_tmp" "$CONF" 2>/dev/null || return 1
+    smack_open "$CONF"
+
+    # Keep legacy marker files in sync for status fast-path & backwards compatibility
+    if [ "$RC_SEATS_HEAT" != "off" ]; then
+        printf '%s\n' "$RC_SEATS_HEAT" > "$SEAT_FLAG"
+        chmod 644 "$SEAT_FLAG" 2>/dev/null || true
+        smack_open "$SEAT_FLAG"
+    else
+        rm -f "$SEAT_FLAG" 2>/dev/null || true
+    fi
+    _ext=$(derived_extend_cycles)
+    if [ "$_ext" != "0" ]; then
+        printf '%s\n' "$_ext" > "$EXT_FLAG"
+        chmod 644 "$EXT_FLAG" 2>/dev/null || true
+        smack_open "$EXT_FLAG"
+    else
+        rm -f "$EXT_FLAG" 2>/dev/null || true
+    fi
+    if [ "$RC_LOG" = "on" ]; then
+        printf '1\n' > "$LOG_FLAG"
+        chmod 644 "$LOG_FLAG" 2>/dev/null || true
+        smack_open "$LOG_FLAG"
+    else
+        rm -f "$LOG_FLAG" 2>/dev/null || true
+    fi
+    return 0
+}
+
+seat_level() {
+    load_conf
+    echo "$RC_SEATS_HEAT"
+}
+
+extend_cycles() {
+    load_conf
+    derived_extend_cycles
+}
+
 log_enabled() {
-    [ -f "$LOG_FLAG" ] && echo "on" || echo "off"
+    load_conf
+    echo "$RC_LOG"
 }
 
 should_watch() {
-    [ -f "$LOG_FLAG" ] || [ "$(seat_level)" != "off" ] || [ "$(extend_cycles)" != "0" ]
+    load_conf
+    [ "$RC_LOG" = "on" ] || \
+    [ "$RC_SEATS_HEAT" != "off" ] || \
+    [ "$RC_SEATS_VENT" != "off" ] || \
+    [ "$RC_VENT_ONLY" != "off" ] || \
+    [ "$RC_RECIRC" != "stock" ] || \
+    [ "$RC_MIN_MIN" != "15" ] || \
+    [ "$RC_MAX_MIN" != "15" ]
 }
 
 ensure_busctl_stage() {
+    rm -f "$RUNDIR/TmsRemoteApp" 2>/dev/null || true
     [ -x "$BUSCTL_STAGE" ] && return 0
     [ -x /usr/bin/busctl ] || return 1
-    mkdir -p "$RUNDIR" 2>/dev/null || return 1
+    mkdir -p "$BUSCTL_DIR" 2>/dev/null || return 1
     cp -f /usr/bin/busctl "$BUSCTL_STAGE.tmp" 2>/dev/null || return 1
-    chmod 755 "$BUSCTL_STAGE.tmp" 2>/dev/null || true
-    smack_open "$RUNDIR" "$BUSCTL_STAGE.tmp"
+    chmod 755 "$BUSCTL_DIR" "$BUSCTL_STAGE.tmp" 2>/dev/null || true
+    smack_open "$RUNDIR" "$BUSCTL_DIR" "$BUSCTL_STAGE.tmp"
     mv -f "$BUSCTL_STAGE.tmp" "$BUSCTL_STAGE" 2>/dev/null || return 1
     smack_open "$BUSCTL_STAGE"
     return 0
@@ -195,7 +382,7 @@ hv_soc_ok() {
     return 0
 }
 
-# Verify 3DHigh / 3DExtend platform before transmitting 3DHigh-only CAN 0x4A2 seat-heat frames.
+# Verify 3DHigh / 3DExtend platform before transmitting 3DHigh-only CAN 0x049F/0x04A0/0x04A2 frames.
 # Refuse on 2D SecondeLow (CANService argv[2] == 0) or unknown platforms.
 is_3dhigh_platform() {
     [ "${IONIQAPP_MOCK:-0}" = "1" ] && return 0
@@ -224,50 +411,125 @@ is_3dhigh_platform() {
     return 1
 }
 
-# Send CAN 0x4A2 in micommanager UART wire form using pure POSIX octal escapes
-tx4a2() {
-    if [ "${IONIQAPP_MOCK:-0}" = "1" ] || [ ! -c "$TTY" ]; then
-        log_rc "SEATS (sim): TX 0x4A2 $*"
+# Closed-whitelist 3DHigh M-CAN TX (0x049F, 0x04A0, 0x04A2 only) via micommanager SetCANMicomRecv
+# (serialized by micommanager_userspace), with atomic /dev/ttyS1 UART fallback if busctl is absent.
+tx_mcan11() {
+    _hi=$1; _lo=$2; shift 2
+    case "$_hi:$_lo" in
+        4:159|4:160|4:162) ;;
+        *) log_rc "CAN REFUSED: non-whitelisted ID $_hi:$_lo"; return 1 ;;
+    esac
+    if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+        log_rc "CAN (sim): TX [$_hi $_lo 8] $*"
         return 0
     fi
     if ! is_3dhigh_platform; then
-        log_rc "SEATS REFUSED: non-3DHigh or unknown platform (0x4A2 TX blocked)"
+        log_rc "CAN REFUSED: non-3DHigh or unknown platform ([$_hi $_lo] TX blocked)"
         return 1
     fi
-    x=0
-    seq=""
-    for b in 170 4 0 11 4 162 8 "$@"; do
-        x=$((x ^ b))
-        seq="$seq$(printf '\\%03o' "$b")"
-    done
-    seq="$seq$(printf '\\%03o' "$x")"
-    printf "$seq" > "$TTY" 2>/dev/null || { log_rc "SEATS ERROR: write to $TTY failed"; return 1; }
-    log_rc "SEATS: sent 0x4A2 $*"
-    [ -x "$BIN/ioniq-canlog.sh" ] && /bin/sh "$BIN/ioniq-canlog.sh" mark "rclimate TX 0x4A2 $*" >/dev/null 2>&1 || true
+    if micom_call /Can com.lge.car.micom.can SetCANMicomRecv ay 11 "$_hi" "$_lo" 8 "$@"; then
+        log_rc "CAN: sent [$_hi $_lo 8] $*"
+        [ -x "$BIN/ioniq-canlog.sh" ] && /bin/sh "$BIN/ioniq-canlog.sh" mark "rclimate TX [$_hi $_lo 8] $*" >/dev/null 2>&1 || true
+        return 0
+    fi
+    if [ -c "$TTY" ]; then
+        x=0
+        seq=""
+        for b in 170 4 0 11 "$_hi" "$_lo" 8 "$@"; do
+            x=$((x ^ b))
+            seq="$seq$(printf '\\%03o' "$b")"
+        done
+        seq="$seq$(printf '\\%03o' "$x")"
+        printf "$seq" > "$TTY" 2>/dev/null || { log_rc "CAN ERROR: write to $TTY failed"; return 1; }
+        log_rc "CAN (uart): sent [$_hi $_lo 8] $*"
+        [ -x "$BIN/ioniq-canlog.sh" ] && /bin/sh "$BIN/ioniq-canlog.sh" mark "rclimate UART [$_hi $_lo 8] $*" >/dev/null 2>&1 || true
+        return 0
+    fi
+    return 1
 }
 
-seats_on() {
-    lvl=$(seat_level)
-    case "$lvl" in
-        6) byte=102 ;; # 0x66
-        7) byte=119 ;; # 0x77
-        8) byte=136 ;; # 0x88
+tx4a2() {
+    tx_mcan11 4 162 "$@"
+}
+
+# Send 0x04A2 front seat state (3..5 = Vent Low/Med/High, 6..8 = Heat Low/Med/High) + 0xFF button release
+seats_apply_state() {
+    _st=${1:-off}
+    case "$_st" in
+        3) byte=51 ;;  # 0x33 (Vent Low)
+        4) byte=68 ;;  # 0x44 (Vent Med)
+        5) byte=85 ;;  # 0x55 (Vent High)
+        6) byte=102 ;; # 0x66 (Heat Low)
+        7) byte=119 ;; # 0x77 (Heat Med)
+        8) byte=136 ;; # 0x88 (Heat High)
         *) return 1 ;;
     esac
     tx4a2 255 255 255 255 "$byte" 255 255 255 || true
+    sleep_pulse
+    tx4a2 255 255 255 255 255 255 255 255 || true
     sleep_s 2
     tx4a2 255 255 255 255 "$byte" 255 255 255 || true
+    sleep_pulse
+    tx4a2 255 255 255 255 255 255 255 255 || true
 }
 
 seats_neutral() {
+    # Explicit state 2 (0x22 = Front Driver & Passenger Seat OFF) followed by neutral 0xFF release
+    tx4a2 255 255 255 255 34 255 255 255 || true
+    sleep_pulse
     tx4a2 255 255 255 255 255 255 255 255 || true
+}
+
+# AppHomeScreen 3DHigh HVAC overrides (verified in AppClimateModel::mmusSetUSMCANMicomRecv3DHigh):
+#   - Manual blower step 1..8: 0x049F d[1] = ((fan + 1) << 4) | 0x0F (leaves AUTO cleanly)
+#   - A/C OFF:                 0x049F d[5] = 0x3F (63)
+#   - HEAT OFF:                0x04A0 d[2] = 0xF7 (247)
+#   - Fresh Air (Recirc OFF):  0x049F d[4] = 0xF3 (243)
+#   - Recirculation ON:        0x049F d[4] = 0xF7 (247)
+apply_vent_only_hvac() {
+    _fan=$(clamp_fan "$RC_VENT_FAN")
+    _d1=$(( ((_fan + 1) * 16) + 15 ))
+    log_rc "HVAC: applying Vent-Only (blower=$_fan, A/C=OFF, HEAT=OFF, intake=Fresh)"
+    # 1. Manual blower step (exits AUTO while keeping blower running)
+    tx_mcan11 4 159 255 "$_d1" 255 255 255 255 255 255 || true
+    sleep_pulse
+    tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+    sleep_pulse
+    # 2. A/C compressor OFF (0x049F d5 = 0x3F)
+    tx_mcan11 4 159 255 255 255 255 255 63 255 255 || true
+    sleep_pulse
+    tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+    sleep_pulse
+    # 3. PTC Heater OFF (0x04A0 d2 = 0xF7)
+    tx_mcan11 4 160 255 255 247 255 255 255 255 255 || true
+    sleep_pulse
+    tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
+    sleep_pulse
+    # 4. Fresh Air intake (unless user explicitly forced recirc=recirc)
+    _intake_b=243
+    [ "$RC_RECIRC" = "recirc" ] && _intake_b=247
+    tx_mcan11 4 159 255 255 255 255 "$_intake_b" 255 255 255 || true
+    sleep_pulse
+    tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+}
+
+apply_recirc_override() {
+    case "$RC_RECIRC" in
+        fresh)  _ib=243; _lbl="Fresh Air" ;;
+        recirc) _ib=247; _lbl="Recirculate" ;;
+        *)      return 0 ;;
+    esac
+    log_rc "HVAC: applying air-intake override ($_lbl)"
+    tx_mcan11 4 159 255 255 255 255 "$_ib" 255 255 255 || true
+    sleep_pulse
+    tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
 }
 
 extract_field() {
     printf '%s\n' "$2" | sed -n "s/.*[ ,:]$1\[\([0-9a-fA-F]*\)\].*/\1/p"
 }
 
-P_HI=0; P_LO=0; P_B0=0; P_FRAME=""
+P_HI=0; P_LO=0; P_B0=0; P_FRAME=""; P_HOLD_FALLBACK=""
 parse_tmu11_line() {
     _rest=${1#*'TMU11 ['}
     [ "$_rest" = "$1" ] && return 1
@@ -293,6 +555,11 @@ parse_tmu11_line() {
 ST_MEM="idle"
 ST_SENT_TS=0
 SEAT_SESSION=0
+SEAT_TARGET="off"
+HVAC_OVERRIDE_WANT="none" # none | vent_only | recirc_only
+HVAC_OVERRIDE_APPLIED=0
+SESSION_START_TS=0
+LAST_BLOWER_STEP=0
 EXT_REM=0
 EXT_NUM=0
 EXT_ACTIVE=0
@@ -313,6 +580,42 @@ LAUNCH_ABORTED=0
 NO_TX=0
 IN_LAUNCH=0
 
+# Cleanly stop an active Cycle-1 or extended Bluelink HVAC cycle using TmsRemoteApp's verified stop sequence
+remote_hvac_stop() {
+    _why=${1:-max_duration}
+    log_rc "DURATION: stopping remote climate ($_why)"
+    tmu_service_ctl 1 "$EXT_GEN"
+    tmu_obc_wakeup 1 "$EXT_GEN"
+    sleep_s 1
+    if [ "$EXT_GEN" = "3" ]; then
+        ccan_tx "$EXT_HI" "$EXT_LO" 8 0 0 0 1 0 3 20 0
+        sleep_s 1
+    fi
+    ccan_tx "$EXT_HI" "$EXT_LO" 8 0 0 0 0 0 0 0 0
+    tmu_obc_wakeup 0 "$EXT_GEN"
+    if [ "$ST_MEM" = "sent" ]; then
+        log_rc "SEATS: duration limit ($_why) -> neutral OFF frame"
+        seats_neutral
+        ST_MEM="idle"
+        ST_SENT_TS=0
+        echo "idle" > "$ST"
+        rm -f "$ST_TS" 2>/dev/null || true
+    fi
+    SEAT_SESSION=0
+    SEAT_TARGET="off"
+    HVAC_OVERRIDE_WANT="none"
+    HVAC_OVERRIDE_APPLIED=0
+    SESSION_START_TS=0
+    tmu_service_ctl 0 "$EXT_GEN"
+    EXT_ACTIVE=0
+    EXT_REM=0
+    EXT_DEADLINE=0
+    EXT_LAUNCH_TS=0
+    WANT_EXT_LAUNCH=0
+    LAUNCH_ABORTED=1
+    rm -f "$EXT_ACTF" 2>/dev/null || true
+}
+
 extend_cancel() {
     _why=${1:-abort}
     log_rc "EXTEND: cancelling extended cycle $EXT_NUM ($_why)"
@@ -331,6 +634,10 @@ extend_cancel() {
         rm -f "$ST_TS" 2>/dev/null || true
     fi
     SEAT_SESSION=0
+    SEAT_TARGET="off"
+    HVAC_OVERRIDE_WANT="none"
+    HVAC_OVERRIDE_APPLIED=0
+    SESSION_START_TS=0
     tmu_service_ctl 0 "$EXT_GEN"
     EXT_ACTIVE=0
     EXT_REM=0
@@ -347,7 +654,7 @@ cancel_external_active() {
     rm -f "$EXT_ACTF" 2>/dev/null || true
     set -- $_act
     _g=${1:-3}; _h=${2:-3}; _l=${3:-155}
-    log_rc "EXTEND: user set 1x while extended cycle active -> sending cancel & neutral"
+    log_rc "EXTEND: user reduced duration while extended cycle active -> sending cancel & neutral"
     tmu_obc_wakeup 0 "$_g"
     if [ "$_g" = "3" ]; then
         ccan_tx "$_h" "$_l" 8 0 0 0 0 0 0 4 0
@@ -359,6 +666,19 @@ cancel_external_active() {
         echo "idle" > "$ST"
     fi
     tmu_service_ctl 0 "$_g"
+}
+
+cabin_target_settled() {
+    # In manual Vent-Only mode there is no closed-loop thermostat target; run until max_min.
+    [ "$HVAC_OVERRIDE_APPLIED" = "1" ] && [ "$HVAC_OVERRIDE_WANT" = "vent_only" ] && return 1
+    # Check live DATC AUTO blower taper (1..2 = cabin reached steady-state target temperature)
+    if [ -n "${IONIQAPP_SIM_BLOWER:-}" ]; then
+        case "$IONIQAPP_SIM_BLOWER" in 1|2) return 0 ;; *) return 1 ;; esac
+    fi
+    if [ "$LAST_BLOWER_STEP" -ge 1 ] && [ "$LAST_BLOWER_STEP" -le 2 ]; then
+        return 0
+    fi
+    return 1
 }
 
 process_line() {
@@ -383,8 +703,14 @@ process_line() {
             echo "idle" > "$ST"
             rm -f "$ST_TS" 2>/dev/null || true
             SEAT_SESSION=0
+            SEAT_TARGET="off"
+            HVAC_OVERRIDE_WANT="none"
+            HVAC_OVERRIDE_APPLIED=0
+            SESSION_START_TS=0
+            LAST_BLOWER_STEP=0
             ;;
         *"Remote Start URI[/evc/startFATC]"*)
+            load_conf
             if [ "$EXT_ACTIVE" = "1" ]; then
                 EXT_ACTIVE=0
                 EXT_DEADLINE=0
@@ -394,7 +720,11 @@ process_line() {
             ST_MEM="start"
             echo "start" > "$ST"
             SEAT_SESSION=0
-            EXT_REM=$(extend_cycles)
+            SEAT_TARGET="off"
+            HVAC_OVERRIDE_WANT="none"
+            HVAC_OVERRIDE_APPLIED=0
+            LAST_BLOWER_STEP=0
+            EXT_REM=$(derived_extend_cycles)
             EXT_NUM=0
             EXT_START_FRAME=""
             EXT_HOLD_FRAME=""
@@ -405,6 +735,7 @@ process_line() {
             WANT_EXT_LAUNCH=0
             LAUNCH_ABORTED=1
             CYCLE_START_TS=$(now_s)
+            SESSION_START_TS=$CYCLE_START_TS
             ;;
         *"EVRemoteServiceSendIG3Rly() TMU11 ["*)
             if parse_tmu11_line "$l" && [ "$P_B0" -ne 0 ]; then
@@ -425,21 +756,63 @@ process_line() {
             ;;
         *"Center Receive Data :"*)
             [ "$ST_MEM" = "start" ] || return 0
+            load_conf
             sd=$(extract_field seatdrv "$l"); sa=$(extract_field seatast "$l")
             sl=$(extract_field seatrl "$l");  sr=$(extract_field seatrr "$l")
             h=$(extract_field heating1 "$l"); df=$(extract_field defrost "$l")
-            if [ "$(seat_level)" = "off" ]; then
-                ST_MEM="idle"; echo "idle" > "$ST"
-            elif [ "${sd:-0}${sa:-0}${sl:-0}${sr:-0}" != "0000" ]; then
+            tv=$(extract_field tempvalue "$l")
+            case "$tv" in ''|*[!0-9a-fA-F]*) tv_num=16 ;; *) tv_num=$((0x$tv)) ;; esac
+
+            _is_heat_req=0
+            if [ "${h:-0}" != "0" ] || [ "${df:-0}" != "0" ]; then
+                _is_heat_req=1
+            fi
+
+            # 1. Decide HVAC override (Vent-Only vs Recirculation override)
+            HVAC_OVERRIDE_WANT="none"
+            if [ "$RC_VENT_ONLY" = "always" ] && [ "${df:-0}" = "0" ]; then
+                HVAC_OVERRIDE_WANT="vent_only"
+            elif [ "$RC_VENT_ONLY" = "smart" ] && [ "$_is_heat_req" = "0" ] && [ "$tv_num" -gt 6 ]; then
+                # Normal non-heating Bluelink start (> 17.0 C / LO) -> Vent-Only;
+                # Bluelink "Max Cooling" (tempvalue=06 = 17.0 C / LO) keeps full A/C!
+                HVAC_OVERRIDE_WANT="vent_only"
+            elif [ "$RC_RECIRC" != "stock" ]; then
+                HVAC_OVERRIDE_WANT="recirc_only"
+            fi
+
+            # 2. Decide Front Seat Heating vs Front Seat Ventilation
+            SEAT_TARGET="off"
+            if [ "${sd:-0}${sa:-0}${sl:-0}${sr:-0}" != "0000" ]; then
                 [ "$NO_TX" = "0" ] && log_rc "SEATS: Bluelink requested seats ($sd $sa $sl $sr) - leaving to car"
-                ST_MEM="idle"; echo "idle" > "$ST"
-            elif [ "${h:-0}" != "0" ] || [ "${df:-0}" != "0" ]; then
-                [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (heating1=$h defrost=$df) -> arming front seats level $(seat_level)"
+            elif [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+                if [ "$RC_SEATS_VENT" != "off" ]; then
+                    SEAT_TARGET="$RC_SEATS_VENT"
+                    [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate -> arming front seat ventilation level $SEAT_TARGET"
+                fi
+            elif [ "$_is_heat_req" = "1" ]; then
+                if [ "$RC_SEATS_HEAT" != "off" ]; then
+                    SEAT_TARGET="$RC_SEATS_HEAT"
+                    [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (heating1=$h defrost=$df) -> arming front seat heating level $SEAT_TARGET"
+                fi
+            else
+                if [ "$RC_SEATS_VENT" != "off" ]; then
+                    SEAT_TARGET="$RC_SEATS_VENT"
+                    [ "$NO_TX" = "0" ] && log_rc "SEATS: cooling/warm remote climate (temp=0x${tv:-10}) -> arming front seat ventilation level $SEAT_TARGET"
+                else
+                    [ "$NO_TX" = "0" ] && log_rc "SEATS: remote climate without heating/defrost -> seats left off"
+                fi
+            fi
+
+            if [ "$SEAT_TARGET" != "off" ] || [ "$HVAC_OVERRIDE_WANT" != "none" ]; then
                 ST_MEM="want"; echo "want" > "$ST"
             else
-                [ "$NO_TX" = "0" ] && log_rc "SEATS: remote climate without heating/defrost -> seats left off"
                 ST_MEM="idle"; echo "idle" > "$ST"
             fi
+            ;;
+        *"DATC_MainBlowerDisp["*|*"DATC_FrDrvBlwDis["*)
+            _bl=$(extract_field DATC_MainBlowerDisp "$l")
+            [ -n "$_bl" ] || _bl=$(extract_field DATC_FrDrvBlwDis "$l")
+            case "$_bl" in [0-9]) LAST_BLOWER_STEP=$_bl ;; esac
             ;;
         *"[Climate]DoorState["*)
             _ds=$(extract_field DoorState "$l")
@@ -451,11 +824,26 @@ process_line() {
                     extend_cancel "DoorState[$_ds]"
                 fi
             elif [ "$ST_MEM" = "want" ]; then
-                [ "$NO_TX" = "0" ] && seats_on
-                ST_MEM="sent"; echo "sent" > "$ST"
-                ST_SENT_TS=$(now_s)
-                echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
-                SEAT_SESSION=1
+                if [ "$NO_TX" = "0" ]; then
+                    if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+                        apply_vent_only_hvac
+                        HVAC_OVERRIDE_APPLIED=1
+                    elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
+                        apply_recirc_override
+                        HVAC_OVERRIDE_APPLIED=1
+                    fi
+                    if [ "$SEAT_TARGET" != "off" ]; then
+                        seats_apply_state "$SEAT_TARGET"
+                        ST_MEM="sent"; echo "sent" > "$ST"
+                        ST_SENT_TS=$(now_s)
+                        echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
+                        SEAT_SESSION=1
+                    else
+                        ST_MEM="idle"; echo "idle" > "$ST"
+                    fi
+                else
+                    ST_MEM="idle"; echo "idle" > "$ST"
+                fi
             fi
             ;;
         *"[CAR_IF]0x834B "*)
@@ -478,6 +866,7 @@ process_line() {
                 CAR_ON=1
                 WANT_EXT_LAUNCH=0
                 LAUNCH_ABORTED=1
+                SESSION_START_TS=0
                 if [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ]; then
                     extend_cancel "vehicle ACC/IGN ON"
                 else
@@ -505,6 +894,7 @@ process_line() {
                 CAR_ON=1
                 WANT_EXT_LAUNCH=0
                 LAUNCH_ABORTED=1
+                SESSION_START_TS=0
                 if [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ]; then
                     extend_cancel "vehicle ACC/IGN/READY"
                 else
@@ -516,21 +906,31 @@ process_line() {
                 fi
                 ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true
                 SEAT_SESSION=0
+                SEAT_TARGET="off"
+                HVAC_OVERRIDE_WANT="none"
+                HVAC_OVERRIDE_APPLIED=0
             elif [ "$_i3" = "1" ]; then
                 CAR_ON=0
                 if [ "$IGN3_WAS_ON" = "0" ]; then
                     IGN3_WAS_ON=1
                     CYCLE_START_TS=$(now_s)
+                    [ "$SESSION_START_TS" -le 0 ] && SESSION_START_TS=$CYCLE_START_TS
                     [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ] && log_rc "EXTEND: VCU confirmed IGN3[1] for extended cycle $EXT_NUM"
                 fi
             elif [ "$_i3" = "0" ]; then
                 CAR_ON=0
                 if [ "$IGN3_WAS_ON" = "1" ]; then
                     IGN3_WAS_ON=0
-                    _cfg_ext=$(extend_cycles)
+                    load_conf
+                    _cfg_ext=$(derived_extend_cycles)
                     [ "$_cfg_ext" = "0" ] && EXT_REM=0
+                    _now_chk=$(now_s)
+                    _tot_el=0
+                    [ "$SESSION_START_TS" -gt 0 ] && _tot_el=$((_now_chk - SESSION_START_TS))
+                    _min_s=$((RC_MIN_MIN * 60))
+                    _max_s=$((RC_MAX_MIN * 60))
                     if [ "$EXT_REM" -gt 0 ] && [ "$NO_TX" = "0" ] && [ "$IN_LAUNCH" = "0" ]; then
-                        _dur=$(( $(now_s) - CYCLE_START_TS ))
+                        _dur=$(( _now_chk - CYCLE_START_TS ))
                         if [ -z "$EXT_START_FRAME" ]; then
                             log_rc "EXTEND: no Cycle-1 HVAC frame captured — skipping extension"
                             EXT_REM=0
@@ -539,6 +939,12 @@ process_line() {
                             EXT_REM=0
                         elif [ "$_dur" -lt "$MIN_CYCLE_S" ]; then
                             log_rc "EXTEND: cycle ended early (${_dur}s < ${MIN_CYCLE_S}s) — skipping extension"
+                            EXT_REM=0
+                        elif [ "$_tot_el" -ge $((_max_s - 60)) ]; then
+                            log_rc "EXTEND: reached max duration (${RC_MAX_MIN}m) — ending cleanly"
+                            EXT_REM=0
+                        elif [ "$_tot_el" -ge $((_min_s - 30)) ] && cabin_target_settled; then
+                            log_rc "EXTEND: min duration (${RC_MIN_MIN}m) reached and DATC AUTO blower settled ($LAST_BLOWER_STEP) — skipping extension"
                             EXT_REM=0
                         elif ! hv_soc_ok; then
                             log_rc "EXTEND: HV battery SoC (${LAST_SOC}%) < 20% — skipping extension"
@@ -564,6 +970,10 @@ process_line() {
                         fi
                         case "$ST_MEM" in sent|want) ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true ;; esac
                         SEAT_SESSION=0
+                        SEAT_TARGET="off"
+                        HVAC_OVERRIDE_WANT="none"
+                        HVAC_OVERRIDE_APPLIED=0
+                        SESSION_START_TS=0
                     fi
                 fi
             fi
@@ -585,13 +995,14 @@ extend_launch() {
     WANT_EXT_LAUNCH=0
     LAUNCH_ABORTED=0
     IN_LAUNCH=1
+    load_conf
 
     # Hold Micom awake across the 3-second TmsRemoteApp teardown window
     tmu_service_ctl 1 "$EXT_GEN"
     sleep_s 3
     scan_dlt
     drain_new_lines
-    if [ "$LAUNCH_ABORTED" = "1" ] || [ "$CAR_ON" = "1" ] || [ "$DOOR_OPEN" = "1" ] || [ "$CAR_UNLOCKED" = "1" ] || [ "$(extend_cycles)" = "0" ]; then
+    if [ "$LAUNCH_ABORTED" = "1" ] || [ "$CAR_ON" = "1" ] || [ "$DOOR_OPEN" = "1" ] || [ "$CAR_UNLOCKED" = "1" ] || [ "$(derived_extend_cycles)" = "0" ]; then
         log_rc "EXTEND: aborted during 3s pre-wakeup settle"
         tmu_service_ctl 0 "$EXT_GEN"
         EXT_REM=0
@@ -600,6 +1011,8 @@ extend_launch() {
             ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true
         fi
         SEAT_SESSION=0
+        SEAT_TARGET="off"
+        SESSION_START_TS=0
         IN_LAUNCH=0
         return 0
     fi
@@ -642,9 +1055,15 @@ extend_launch() {
     # shellcheck disable=SC2086
     ccan_tx $EXT_HOLD_FRAME
 
-    if [ "$SEAT_SESSION" = "1" ] && [ "$(seat_level)" != "off" ]; then
-        log_rc "SEATS: re-applying front seats level $(seat_level) for extended cycle $EXT_NUM"
-        seats_on
+    if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+        apply_vent_only_hvac
+    elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
+        apply_recirc_override
+    fi
+
+    if [ "$SEAT_SESSION" = "1" ] && [ "$SEAT_TARGET" != "off" ]; then
+        log_rc "SEATS: re-applying front seats state $SEAT_TARGET for extended cycle $EXT_NUM"
+        seats_apply_state "$SEAT_TARGET"
         ST_MEM="sent"
         ST_SENT_TS=$(now_s)
         echo "sent" > "$ST"
@@ -677,17 +1096,35 @@ check_seat_deadline() {
         echo "idle" > "$ST"
         rm -f "$ST_TS" 2>/dev/null || true
         SEAT_SESSION=0
+        SEAT_TARGET="off"
     fi
 }
 
 check_ext_timers() {
     check_seat_deadline
+    load_conf
+    _now=$(now_s)
+
+    # Enforce user-configured max_min wall-clock cap (supports both <15m early stop and multi-cycle caps)
+    if [ "$SESSION_START_TS" -gt 0 ] && [ "$CAR_ON" = "0" ] && { [ "$IGN3_WAS_ON" = "1" ] || [ "$EXT_ACTIVE" = "1" ]; }; then
+        _max_s=$((RC_MAX_MIN * 60))
+        _min_s=$((RC_MIN_MIN * 60))
+        _el=$((_now - SESSION_START_TS))
+        if [ "$RC_MAX_MIN" -ne 15 ] && [ "$_el" -ge "$_max_s" ]; then
+            remote_hvac_stop "max duration ${RC_MAX_MIN}m reached"
+            return 0
+        fi
+        if [ "$EXT_ACTIVE" = "1" ] && [ "$_el" -ge "$_min_s" ] && cabin_target_settled; then
+            remote_hvac_stop "min duration ${RC_MIN_MIN}m reached & cabin settled (blower=$LAST_BLOWER_STEP)"
+            return 0
+        fi
+    fi
+
     [ "$EXT_ACTIVE" = "1" ] || return 0
-    if [ "$(extend_cycles)" = "0" ]; then
+    if [ "$(derived_extend_cycles)" = "0" ]; then
         extend_cancel "disabled in UI"
         return 0
     fi
-    _now=$(now_s)
     if [ "$IGN3_WAS_ON" = "0" ] && [ "$EXT_LAUNCH_TS" -gt 0 ] && [ $((_now - EXT_LAUNCH_TS)) -ge "$IGN3_CONFIRM_S" ]; then
         extend_cancel "VCU did not close IGN3 within ${IGN3_CONFIRM_S}s"
         return 0
@@ -741,7 +1178,7 @@ scan_dlt() {
                         if (s !~ /\[RSC\]|\[REQUEST\]|\[Climate\]|\[POWER\]|\[CAR_IF\]|SHVU|SeatHeat|seatheatopt|HeatVent|Seat\/Vent|RemoteService|Teleheating|TeleSeat|OBC_WakeUP|EV_MMCanOBCWakeup|SetTMU/) next
                         if (!sub(/^\[\[REMOTE\]/, "", s)) sub(/^\[/, "", s)
                     } else if (index(s, "WRITE Data(")) {
-                        if (s !~ /aa 04 00 0b (04 a2|00 3d) 08/) next
+                        if (s !~ /aa 04 00 0b (04 a2|04 a0|04 9f|00 3d) 08/) next
                         sub(/^\[/, "", s); s = "TX " s
                     } else next
                     sub(/\]$/, "", s); d = $2; gsub(/\//, "-", d); split($3, t, ".")
@@ -772,72 +1209,136 @@ start_watcher() {
 
 stop_watcher() {
     if [ -f "$PGF" ]; then
-        _p=$(cat "$PGF" 2>/dev/null || echo "")
+        _p=$(tr -d '\r\n ' < "$PGF" 2>/dev/null || echo "")
         [ -n "$_p" ] && is_running && { kill -TERM "-$_p" 2>/dev/null || kill "$_p" 2>/dev/null || true; }
         rm -f "$PGF" 2>/dev/null || true
     fi
+    rm -f "$BUSCTL_STAGE" "$RUNDIR/TmsRemoteApp" 2>/dev/null || true
+}
+
+print_json() {
+    load_conf
+    _ext=$(derived_extend_cycles)
+    _lg=false; [ "$RC_LOG" = "on" ] && _lg=true
+    _w=false; is_running && _w=true
+    printf '{"seats":"%s","seats_heat":"%s","seats_vent":"%s","vent_only":"%s","vent_fan":%d,"recirc":"%s","min_min":%d,"max_min":%d,"extend":"%s","log_enabled":%s,"watcher":%s}\n' \
+        "$RC_SEATS_HEAT" "$RC_SEATS_HEAT" "$RC_SEATS_VENT" "$RC_VENT_ONLY" "$RC_VENT_FAN" "$RC_RECIRC" \
+        "$RC_MIN_MIN" "$RC_MAX_MIN" "$_ext" "$_lg" "$_w"
+}
+
+apply_tokens() {
+    load_conf
+    _prev_ext=$(derived_extend_cycles)
+    _changed=0
+    for _arg in "$@"; do
+        OIFS=$IFS; IFS=',;& '
+        for _tok in $_arg; do
+            IFS=$OIFS
+            [ -n "$_tok" ] || continue
+            case "$_tok" in
+                *=*|*:*)
+                    _k=${_tok%%[=:]*}
+                    _v=${_tok#*[=:]}
+                    case "$_k" in
+                        seats|seats_heat)
+                            case "$_v" in off|6|7|8) RC_SEATS_HEAT=$(norm_heat_seat "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
+                        seats_vent)
+                            case "$_v" in off|3|4|5) RC_SEATS_VENT=$(norm_vent_seat "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
+                        vent_only)
+                            case "$_v" in off|smart|auto|always|on|1) RC_VENT_ONLY=$(norm_vent_only "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
+                        vent_fan)
+                            case "$_v" in [1-8]) RC_VENT_FAN=$_v; _changed=1 ;; *) return 1 ;; esac ;;
+                        recirc)
+                            case "$_v" in stock|fresh|recirc|off|on|0|1) RC_RECIRC=$(norm_recirc "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
+                        min_min)
+                            case "$_v" in [0-9]|[0-9][0-9])
+                                RC_MIN_MIN=$(clamp_minutes "$_v" "$RC_MIN_MIN")
+                                [ "$RC_MAX_MIN" -lt "$RC_MIN_MIN" ] && RC_MAX_MIN=$RC_MIN_MIN
+                                _changed=1 ;;
+                                *) return 1 ;;
+                            esac ;;
+                        max_min)
+                            case "$_v" in [0-9]|[0-9][0-9])
+                                RC_MAX_MIN=$(clamp_minutes "$_v" "$RC_MAX_MIN")
+                                [ "$RC_MIN_MIN" -gt "$RC_MAX_MIN" ] && RC_MIN_MIN=$RC_MAX_MIN
+                                _changed=1 ;;
+                                *) return 1 ;;
+                            esac ;;
+                        extend)
+                            case "$_v" in
+                                0|off) RC_MIN_MIN=15; RC_MAX_MIN=15; _changed=1 ;;
+                                1)     RC_MIN_MIN=30; RC_MAX_MIN=30; _changed=1 ;;
+                                2)     RC_MIN_MIN=45; RC_MAX_MIN=45; _changed=1 ;;
+                                *)     return 1 ;;
+                            esac ;;
+                        log)
+                            case "$_v" in
+                                on|1|true)  RC_LOG="on"; _changed=1 ;;
+                                off|0|false) RC_LOG="off"; _changed=1 ;;
+                                *) return 1 ;;
+                            esac ;;
+                        *) return 1 ;;
+                    esac
+                    ;;
+                *) return 1 ;;
+            esac
+        done
+        IFS=$OIFS
+    done
+    [ "$_changed" = "1" ] || return 1
+    save_conf || return 1
+    sync 2>/dev/null || true
+    if [ "$_prev_ext" != "0" ] && [ "$(derived_extend_cycles)" = "0" ]; then
+        cancel_external_active
+    fi
+    if should_watch; then
+        start_watcher
+    else
+        stop_watcher
+    fi
+    log_rc "==== config updated (heat=$RC_SEATS_HEAT vent=$RC_SEATS_VENT vent_only=$RC_VENT_ONLY fan=$RC_VENT_FAN recirc=$RC_RECIRC min=${RC_MIN_MIN}m max=${RC_MAX_MIN}m log=$RC_LOG) ===="
+    return 0
 }
 
 case "${1:-seatstate}" in
+    get|state)
+        load_conf
+        printf 'seats_heat=%s\nseats_vent=%s\nvent_only=%s\nvent_fan=%d\nrecirc=%s\nmin_min=%d\nmax_min=%d\nlog=%s\n' \
+            "$RC_SEATS_HEAT" "$RC_SEATS_VENT" "$RC_VENT_ONLY" "$RC_VENT_FAN" "$RC_RECIRC" "$RC_MIN_MIN" "$RC_MAX_MIN" "$RC_LOG"
+        ;;
+    json)
+        print_json
+        ;;
+    set)
+        shift
+        if ! apply_tokens "$@"; then
+            echo "err:invalid"
+            exit 1
+        fi
+        print_json
+        ;;
     seats)
         case "${2:-off}" in
-            6|7|8)
-                printf '%s\n' "$2" > "$SEAT_FLAG"
-                chmod 644 "$SEAT_FLAG" 2>/dev/null || true
-                smack_open "$SEAT_FLAG"
-                sync 2>/dev/null || true
-                start_watcher
-                log_rc "==== front seat auto-heat on remote climate: ON (level $2) ===="
-                echo "$2"
-                ;;
-            *)
-                rm -f "$SEAT_FLAG" 2>/dev/null || true
-                sync 2>/dev/null || true
-                log_rc "==== front seat auto-heat on remote climate: OFF ===="
-                should_watch || stop_watcher
-                echo "off"
-                ;;
+            6|7|8) apply_tokens "seats_heat=$2" >/dev/null && echo "$2" ;;
+            *)     apply_tokens "seats_heat=off" >/dev/null && echo "off" ;;
+        esac
+        ;;
+    vent_seats)
+        case "${2:-off}" in
+            3|4|5) apply_tokens "seats_vent=$2" >/dev/null && echo "$2" ;;
+            *)     apply_tokens "seats_vent=off" >/dev/null && echo "off" ;;
         esac
         ;;
     extend)
         case "${2:-0}" in
-            1|2)
-                printf '%s\n' "$2" > "$EXT_FLAG"
-                chmod 644 "$EXT_FLAG" 2>/dev/null || true
-                smack_open "$EXT_FLAG"
-                sync 2>/dev/null || true
-                start_watcher
-                log_rc "==== remote climate auto-extend: ON (+$2 extra cycle(s)) ===="
-                echo "$2"
-                ;;
-            *)
-                rm -f "$EXT_FLAG" 2>/dev/null || true
-                sync 2>/dev/null || true
-                cancel_external_active
-                log_rc "==== remote climate auto-extend: OFF (1x stock) ===="
-                should_watch || stop_watcher
-                echo "0"
-                ;;
+            1|2) apply_tokens "extend=$2" >/dev/null && echo "$2" ;;
+            *)   apply_tokens "extend=0" >/dev/null && echo "0" ;;
         esac
         ;;
     log)
         case "${2:-off}" in
-            on|1|true)
-                printf '1\n' > "$LOG_FLAG"
-                chmod 644 "$LOG_FLAG" 2>/dev/null || true
-                smack_open "$LOG_FLAG"
-                sync 2>/dev/null || true
-                start_watcher
-                log_rc "==== remote climate logging: ON ===="
-                echo "on"
-                ;;
-            *)
-                rm -f "$LOG_FLAG" 2>/dev/null || true
-                sync 2>/dev/null || true
-                log_rc "==== remote climate logging: OFF ===="
-                should_watch || stop_watcher
-                echo "off"
-                ;;
+            on|1|true) apply_tokens "log=on" >/dev/null && echo "on" ;;
+            *)         apply_tokens "log=off" >/dev/null && echo "off" ;;
         esac
         ;;
     seatstate)
@@ -858,6 +1359,7 @@ case "${1:-seatstate}" in
         ;;
     sim_once)
         # Deterministic single-pass simulation entrypoint for automated tests
+        load_conf
         ST_MEM=$(cat "$ST" 2>/dev/null || echo "idle")
         [ -f "$ST_TS" ] && ST_SENT_TS=$(cat "$ST_TS" 2>/dev/null || echo 0)
         scan_dlt
@@ -865,10 +1367,12 @@ case "${1:-seatstate}" in
         ;;
     watch)
         is_running && exit 0
+        [ "${IONIQAPP_MOCK:-0}" = "1" ] && exit 0
+        load_conf
         echo $$ > "$PGF"
         smack_open "$PGF"
         trap 'rm -f "$PGF"; exit 0' TERM INT
-        log_rc "==== remote-climate watcher started (seats=$(seat_level), extend=+$(extend_cycles), log=$(log_enabled)) ===="
+        log_rc "==== remote-climate watcher started (heat=$RC_SEATS_HEAT, vent=$RC_SEATS_VENT, vent_only=$RC_VENT_ONLY, recirc=$RC_RECIRC, min=${RC_MIN_MIN}m, max=${RC_MAX_MIN}m, log=$RC_LOG) ===="
         : > "$NEW"
         ST_MEM=$(cat "$ST" 2>/dev/null || echo "idle")
         if [ "$ST_MEM" = "sent" ]; then
@@ -899,7 +1403,7 @@ case "${1:-seatstate}" in
         log_rc "watcher stopped"
         ;;
     *)
-        echo "Usage: $0 {seats off|6|7|8|extend 0|1|2|off|log on|off|seatstate|extendstate|logstate|watcher_state|watch|restart}" >&2
+        echo "Usage: $0 {get|json|set <k=v>...|seats off|6|7|8|vent_seats off|3|4|5|extend 0|1|2|off|log on|off|seatstate|extendstate|logstate|watcher_state|watch|restart}" >&2
         exit 2
         ;;
 esac

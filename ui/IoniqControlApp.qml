@@ -56,7 +56,8 @@ Rectangle {
     signal closeRequested()
 
     property string apiBase: "http://127.0.0.1:8787"
-    property int currentTab: 0          // 0=CarPlay&SSH, 1=Vehicle, 2=Wi-Fi Details, 3=Wi-Fi Networks, 4=Tools&Logs, 5=Settings
+    property int currentTab: 0          // 0=CarPlay&SSH, 1=Climate, 2=Vehicle, 3=Wi-Fi Details, 4=Wi-Fi Networks, 5=Tools&Logs, 6=Settings
+    property int climateSubTab: 0       // 0=Ignition Auto-Heat, 1=Bluelink Climate
     onCurrentTabChanged: { if (ahThreshDirty) flushAhThresholds(null); }
     property bool backendOnline: false
     property bool initialLoadPending: true
@@ -95,6 +96,8 @@ Rectangle {
 
     property bool confirmSkipEnabled: false
     property bool confirmSkipBound: false
+    property bool autoProjEnabled: false
+    property bool autoProjWatcher: false
     property bool fastBootEnabled: false
     property bool fastBootActive: false
 
@@ -155,6 +158,11 @@ Rectangle {
     }
     property string ahLastEvent: "none"
     property string rcSeats: "off"
+    property string rcSeatsVent: "off"
+    property string rcVentOnly: "off"
+    property string rcRecirc: "stock"
+    property int rcMinMin: 15
+    property int rcMaxMin: 15
     property string rcExtend: "0"
     property bool rcLogEnabled: false
     property bool rcWatcher: false
@@ -444,6 +452,10 @@ Rectangle {
                 confirmSkipEnabled = !!d.confirm.skip_enabled;
                 confirmSkipBound = !!d.confirm.bound;
             }
+            if (d.autoproj) {
+                autoProjEnabled = !!d.autoproj.enabled;
+                autoProjWatcher = !!d.autoproj.watcher;
+            }
             if (d.fastboot) {
                 fastBootEnabled = !!d.fastboot.enabled;
                 fastBootActive = !!d.fastboot.active;
@@ -508,7 +520,12 @@ Rectangle {
                 ahLastEvent = d.autoheat.last_event || "none";
             }
             if (d.rclimate) {
-                rcSeats = d.rclimate.seats || "off";
+                rcSeats = d.rclimate.seats_heat || d.rclimate.seats || "off";
+                rcSeatsVent = d.rclimate.seats_vent || "off";
+                rcVentOnly = d.rclimate.vent_only || "off";
+                rcRecirc = d.rclimate.recirc || "stock";
+                if (typeof d.rclimate.min_min === "number" && d.rclimate.min_min >= 5) rcMinMin = d.rclimate.min_min;
+                if (typeof d.rclimate.max_min === "number" && d.rclimate.max_min >= 5) rcMaxMin = d.rclimate.max_min;
                 rcExtend = d.rclimate.extend || "0";
                 rcLogEnabled = !!d.rclimate.log_enabled;
                 rcWatcher = !!d.rclimate.watcher;
@@ -896,10 +913,22 @@ Rectangle {
     }
 
     function seatLevelLabel(lvl) {
-        if (lvl === "6") return tr("Low");
-        if (lvl === "7") return tr("Med");
-        if (lvl === "8") return tr("High");
+        if (lvl === "6" || lvl === "3") return tr("Low");
+        if (lvl === "7" || lvl === "4") return tr("Med");
+        if (lvl === "8" || lvl === "5") return tr("High");
         return "Off";
+    }
+
+    function ventOnlyModeLabel(m) {
+        if (m === "smart") return tr("Smart");
+        if (m === "always") return tr("Always");
+        return "Off";
+    }
+
+    function recircModeLabel(m) {
+        if (m === "fresh") return tr("Fresh Air");
+        if (m === "recirc") return tr("Recirculate");
+        return tr("Stock");
     }
 
     function vehicleTypeLabel(t) {
@@ -1249,7 +1278,8 @@ Rectangle {
             Repeater {
                 model: [
                     { title: "CarPlay & SSH", sub: tr("Wireless, OTA & boot") },
-                    { title: tr("Vehicle & Controls"), sub: evFeatures ? tr("Precond., seats, bar") : tr("Seats, buttons, bar") },
+                    { title: tr("Climate"), sub: tr("Auto-heat & Bluelink") },
+                    { title: tr("Vehicle & Controls"), sub: evFeatures ? tr("Precond., buttons, bar") : tr("Buttons, SLI & bar") },
                     { title: tr("Wi-Fi Details"), sub: tr("IP, signal & channel") },
                     { title: tr("Wi-Fi Networks"), sub: tr("Scan & connect") },
                     { title: tr("Tools & Logs"), sub: tr("Logs, CAN, USB & Logo") },
@@ -1257,7 +1287,7 @@ Rectangle {
                 ]
                 delegate: Rectangle {
                     width: 378
-                    height: 80
+                    height: 70
                     property bool active: appRoot.currentTab === index
                     color: tabMa.pressed ? cRowPressed : (active ? cRailActiveBg : "transparent")
 
@@ -1304,10 +1334,10 @@ Rectangle {
                             playBeep();
                             appRoot.currentTab = index;
                             fetchStatus();
-                            if (index === 3) {
+                            if (index === 4) {
                                 fetchSavedWifi();
                                 if (scanModel.count === 0) scanWifi();
-                            } else if (index === 4) {
+                            } else if (index === 5) {
                                 if (toolsSubTab === 0) fetchLogsList(true);
                                 else if (toolsSubTab === 1) refreshCanPreview();
                                 else if (toolsSubTab === 2) { fetchUsbFiles(); refreshUsbRunOutput(); }
@@ -2250,6 +2280,82 @@ Rectangle {
                     }
                 }
 
+                // Row 3a2: Auto-open CarPlay / Android Auto on Boot
+                Rectangle {
+                    width: parent.width; height: 90
+                    color: rowApOpenMa.pressed ? cRowPressed : "transparent"
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: apOpenSwitch.left; anchors.rightMargin: 24
+                        spacing: 0
+
+                        Text {
+                            text: tr("Auto-open CarPlay / Android Auto")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 30
+                            height: 40; verticalAlignment: Text.AlignVCenter
+                        }
+                        Text {
+                            text: autoProjEnabled
+                                  ? tr("Enabled — switches from Home screen once wireless projection connects")
+                                  : tr("Disabled — stays on Home screen after boot until you tap CarPlay / AA")
+                            color: autoProjEnabled ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(20)
+                            height: 32; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                            elide: Text.ElideRight
+                            width: parent.width
+                        }
+                    }
+
+                    Rectangle {
+                        id: apOpenSwitch
+                        anchors.right: parent.right; anchors.rightMargin: 36
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 104; height: 50; radius: 25
+                        color: autoProjEnabled ? cAccent : cSwitchOff
+
+                        Rectangle {
+                            width: 40; height: 40; radius: 20
+                            y: 5
+                            x: autoProjEnabled ? 59 : 5
+                            color: "#FFFFFF"
+                            Behavior on x { NumberAnimation { duration: 150 } }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        height: 1; color: cDivider
+                    }
+
+                    MouseArea {
+                        id: rowApOpenMa; anchors.fill: parent
+                        onClicked: {
+                            playBeep();
+                            if (autoProjEnabled) {
+                                runAction(
+                                    tr("Disabling auto-open projection..."),
+                                    "/api/autoproj/disable", "", null,
+                                    tr("Auto-open CarPlay / Android Auto disabled.")
+                                );
+                            } else {
+                                runAction(
+                                    tr("Enabling auto-open projection..."),
+                                    "/api/autoproj/enable", "", null,
+                                    tr("Auto-open CarPlay / Android Auto enabled!")
+                                );
+                            }
+                        }
+                    }
+                }
+
                 // Row 3b: Fast Boot (Navigation later + Home screen priority)
                 Rectangle {
                     width: parent.width; height: 90
@@ -2527,7 +2633,7 @@ Rectangle {
                         id: rowWifiMa; anchors.fill: parent
                         onClicked: {
                             playBeep();
-                            appRoot.currentTab = 3;
+                            appRoot.currentTab = 4;
                             fetchSavedWifi();
                             scanWifi();
                         }
@@ -2711,7 +2817,7 @@ Rectangle {
                         }
                         MouseArea {
                             id: detQMa; anchors.fill: parent
-                            onClicked: { playBeep(); appRoot.currentTab = 2; fetchStatus(); }
+                            onClicked: { playBeep(); appRoot.currentTab = 3; fetchStatus(); }
                         }
                     }
 
@@ -2743,99 +2849,77 @@ Rectangle {
         }
 
         // =====================================================================
-        // TAB 1: VEHICLE & CONTROLS (Pre-conditioning, Remote Seats, Star, Status Bar)
+        // TAB 1: CLIMATE (Ignition Auto-Heat & Bluelink Remote Climatization)
         // =====================================================================
         Item {
             visible: appRoot.currentTab === 1
             anchors.fill: parent
 
-            Flickable {
+            // Left Climate Pane (x: 0..950)
+            Item {
                 x: 0; y: 0; width: 950; height: parent.height
-                contentWidth: width
-                contentHeight: tab1Col.height
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
 
-                Column {
-                    id: tab1Col
-                    width: 950
+                // Top Climate Sub-Tab Bar (y: 0..64)
+                Item {
+                    x: 0; y: 0; width: parent.width; height: 64
 
-                    // Row 1: Manual Battery Pre-conditioning
-                    Rectangle {
-                        visible: evFeatures
-                        width: parent.width; height: 112
-                        color: rowPcMa.pressed ? cRowPressed : "transparent"
+                    Row {
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 12
 
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: pcSwitch.left; anchors.rightMargin: 24
-                            spacing: 4
-
-                            Text {
-                                text: tr("Manual Battery Pre-conditioning")
-                                color: cTextStrong
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: 31
-                                height: 40; verticalAlignment: Text.AlignVCenter
-                            }
-                            Text {
-                                text: precondRunning
-                                      ? (tr("ACTIVE · %1 / %2 min — sending CAN 0x4ED/0x0C7", Math.floor(precondElapsed / 60), Math.floor(precondMax / 60)))
-                                      : tr("Off — trigger battery heating without setting a nav charger")
-                                color: precondRunning ? cWarn : cTextSub
-                                font.family: precondRunning ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                font.pixelSize: fs(21)
-                                elide: Text.ElideRight
-                                width: parent.width
-                                height: 34; verticalAlignment: Text.AlignVCenter
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 17
-                            }
-                        }
-
-                        Rectangle {
-                            id: pcSwitch
-                            anchors.right: parent.right; anchors.rightMargin: 36
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 104; height: 50; radius: 25
-                            color: precondRunning ? cWarn : cSwitchOff
-
-                            Rectangle {
-                                width: 40; height: 40; radius: 20
-                                y: 5
-                                x: precondRunning ? 59 : 5
-                                color: "#FFFFFF"
-                                Behavior on x { NumberAnimation { duration: 150 } }
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                            anchors.leftMargin: 32; anchors.rightMargin: 32
-                            height: 1; color: cDivider
-                        }
-
-                        MouseArea {
-                            id: rowPcMa; anchors.fill: parent
-                            onClicked: {
-                                playBeep();
-                                if (precondRunning) {
-                                    runAction(
-                                        tr("Stopping pre-conditioning..."),
-                                        "/api/precond/stop", "", null,
-                                        tr("Battery pre-conditioning stopped.")
-                                    );
-                                } else {
-                                    runAction(
-                                        tr("Requesting pre-conditioning..."),
-                                        "/api/precond/start", "", null,
-                                        tr("Pre-conditioning requested (starts in ~1 min if < 21 C).")
-                                    );
+                        Repeater {
+                            model: [
+                                { title: tr("Ignition Auto-Heat") },
+                                { title: tr("Bluelink Climate") }
+                            ]
+                            delegate: Rectangle {
+                                width: 290; height: 48; radius: 12
+                                property bool active: appRoot.climateSubTab === index
+                                color: active ? cAccent : (climSubMa.pressed ? cBtnPressed : cBtnBg)
+                                border.color: active ? cAccent : cBtnBorder
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.title
+                                    color: parent.active ? "#FFFFFF" : cText
+                                    font.family: parent.active ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                    font.pixelSize: fs(22)
+                                    width: parent.width - 16; height: parent.height
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                                }
+                                MouseArea {
+                                    id: climSubMa; anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        if (appRoot.ahThreshDirty) appRoot.flushAhThresholds(null);
+                                        appRoot.climateSubTab = index;
+                                    }
                                 }
                             }
                         }
                     }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        height: 1; color: cDividerStrong
+                    }
+                }
+
+                // SUB-TAB 0: IGNITION AUTO-HEAT
+                Flickable {
+                    visible: appRoot.climateSubTab === 0
+                    x: 0; y: 64; width: parent.width; height: parent.height - 64
+                    contentWidth: width
+                    contentHeight: climAhCol.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Column {
+                        id: climAhCol
+                        width: 950
 
                     // Row 1b: Auto-Heat Seats & Steering Wheel on Ignition
                     Rectangle {
@@ -3237,223 +3321,723 @@ Rectangle {
                             anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
                             anchors.leftMargin: 32; anchors.rightMargin: 32
                             height: 1; color: cDivider
+                            visible: false
                         }
                     }
+                    }
+                }
 
-                    // Row 2: Bluelink Remote Climate — Auto-Heat Front Seats
-                    Rectangle {
-                        width: parent.width; height: 112
-                        color: "transparent"
+                // SUB-TAB 1: BLUELINK REMOTE CLIMATIZATION
+                Flickable {
+                    visible: appRoot.climateSubTab === 1
+                    x: 0; y: 64; width: parent.width; height: parent.height - 64
+                    contentWidth: width
+                    contentHeight: climRcCol.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
 
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: rcSegRow.left; anchors.rightMargin: 16
-                            spacing: 4
+                    Column {
+                        id: climRcCol
+                        width: 950
 
-                            Text {
-                                text: tr("Remote Climate: Front Seats")
-                                color: cTextStrong
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: 30
-                                height: 40; verticalAlignment: Text.AlignVCenter
+                        // 1. Summer Vent-Only Mode (Off / Smart / Always)
+                        Rectangle {
+                            width: parent.width; height: 108
+                            color: "transparent"
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: rcVentModeRow.left; anchors.rightMargin: 16
+                                spacing: 4
+
+                                Text {
+                                    text: tr("Summer Vent-Only Mode")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                    height: 38; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: rcVentOnly === "always"
+                                          ? tr("Always — fresh-air fan only (A/C & heater off unless defrost)")
+                                          : (rcVentOnly === "smart"
+                                             ? tr("Smart — fresh-air fan on mild starts; keeps Max Cool (LO) & heat")
+                                             : tr("Off — stock Bluelink A/C and heat control"))
+                                    color: rcVentOnly !== "off" ? cAccent : cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(19)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                }
                             }
-                            Text {
-                                text: rcSeats !== "off"
-                                      ? (tr("Auto-heats front seats (level %1) on cold Bluelink start", seatLevelLabel(rcSeats)))
-                                      : tr("Off — leave Bluelink remote climate stock")
-                                color: rcSeats !== "off" ? cAccent : cTextSub
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: fs(20)
-                                elide: Text.ElideRight
-                                width: parent.width
-                                height: 32; verticalAlignment: Text.AlignVCenter
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 17
-                            }
-                        }
 
-                        Row {
-                            id: rcSegRow
-                            anchors.right: parent.right; anchors.rightMargin: 32
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 8
+                            Row {
+                                id: rcVentModeRow
+                                anchors.right: parent.right; anchors.rightMargin: 32
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
 
-                            Repeater {
-                                model: [
-                                    { val: "off", label: "Off" },
-                                    { val: "6",   label: tr("Low") },
-                                    { val: "7",   label: tr("Med") },
-                                    { val: "8",   label: tr("High") }
-                                ]
-                                delegate: Rectangle {
-                                    width: 84; height: 56; radius: 12
-                                    property bool sel: appRoot.rcSeats === modelData.val
-                                    color: sel ? cAccent : (rcLvlMa.pressed ? cBtnPressed : cBtnBg)
-                                    border.color: sel ? cAccent : cBtnBorder
-                                    border.width: 1
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.label
-                                        color: parent.sel ? "#FFFFFF" : cText
-                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                        font.pixelSize: fs(22)
-                                        width: parent.width - 16; height: parent.height
-                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 19
-                                    }
-                                    MouseArea {
-                                        id: rcLvlMa; anchors.fill: parent
-                                        onClicked: {
-                                            playBeep();
-                                            runAction(
-                                                tr("Updating remote seat heating..."),
-                                                "/api/rclimate/seats", "extra=" + modelData.val
-                                            );
+                                Repeater {
+                                    model: [
+                                        { val: "off",    label: "Off",        w: 88 },
+                                        { val: "smart",  label: tr("Smart"),  w: 118 },
+                                        { val: "always", label: tr("Always"), w: 124 }
+                                    ]
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 54; radius: 12
+                                        property bool sel: appRoot.rcVentOnly === modelData.val
+                                        color: sel ? cAccent : (rcVoMa.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(21)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
+                                        }
+                                        MouseArea {
+                                            id: rcVoMa; anchors.fill: parent
+                                            onClicked: {
+                                                playBeep();
+                                                runAction(
+                                                    tr("Updating remote climate settings..."),
+                                                    "/api/rclimate/set", "extra=vent_only=" + modelData.val
+                                                );
+                                            }
                                         }
                                     }
                                 }
                             }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 32; anchors.rightMargin: 32
+                                height: 1; color: cDivider
+                            }
                         }
 
+                        // 2. Air Intake / Recirculation Override
                         Rectangle {
-                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                            anchors.leftMargin: 32; anchors.rightMargin: 32
-                            height: 1; color: cDivider
+                            width: parent.width; height: 108
+                            color: "transparent"
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: rcRecircRow.left; anchors.rightMargin: 16
+                                spacing: 4
+
+                                Text {
+                                    text: tr("Air Intake / Recirculation")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                    height: 38; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: rcRecirc === "fresh"
+                                          ? tr("Fresh Air — flushes hot cabin air using outside intake")
+                                          : (rcRecirc === "recirc"
+                                             ? tr("Recirculate — closes outside intake during remote climate")
+                                             : tr("Stock — automatic DATC intake (Vent-Only uses Fresh Air)"))
+                                    color: rcRecirc !== "stock" ? cAccent : cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(19)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                }
+                            }
+
+                            Row {
+                                id: rcRecircRow
+                                anchors.right: parent.right; anchors.rightMargin: 32
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+
+                                Repeater {
+                                    model: [
+                                        { val: "stock",  label: tr("Stock"),       w: 96 },
+                                        { val: "fresh",  label: tr("Fresh Air"),   w: 132 },
+                                        { val: "recirc", label: tr("Recirculate"), w: 146 }
+                                    ]
+                                    delegate: Rectangle {
+                                        width: modelData.w; height: 54; radius: 12
+                                        property bool sel: appRoot.rcRecirc === modelData.val
+                                        color: sel ? cAccent : (rcRecMa.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(20)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
+                                        }
+                                        MouseArea {
+                                            id: rcRecMa; anchors.fill: parent
+                                            onClicked: {
+                                                playBeep();
+                                                runAction(
+                                                    tr("Updating remote climate settings..."),
+                                                    "/api/rclimate/set", "extra=recirc=" + modelData.val
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 32; anchors.rightMargin: 32
+                                height: 1; color: cDivider
+                            }
+                        }
+
+                        // 3. Remote Climate: Heated Front Seats (cold starts)
+                        Rectangle {
+                            width: parent.width; height: 108
+                            color: "transparent"
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: rcSegRow.left; anchors.rightMargin: 16
+                                spacing: 4
+
+                                Text {
+                                    text: tr("Front Seat Heating (Cold)")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                    height: 38; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: rcSeats !== "off"
+                                          ? (tr("Auto-heats front seats (level %1) on cold Bluelink start", seatLevelLabel(rcSeats)))
+                                          : tr("Off — leave Bluelink remote seat heating off")
+                                    color: rcSeats !== "off" ? cAccent : cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(19)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                }
+                            }
+
+                            Row {
+                                id: rcSegRow
+                                anchors.right: parent.right; anchors.rightMargin: 32
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+
+                                Repeater {
+                                    model: [
+                                        { val: "off", label: "Off" },
+                                        { val: "6",   label: tr("Low") },
+                                        { val: "7",   label: tr("Med") },
+                                        { val: "8",   label: tr("High") }
+                                    ]
+                                    delegate: Rectangle {
+                                        width: 84; height: 54; radius: 12
+                                        property bool sel: appRoot.rcSeats === modelData.val
+                                        color: sel ? cAccent : (rcLvlMa.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(21)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit
+                                            minimumPixelSize: 17
+                                        }
+                                        MouseArea {
+                                            id: rcLvlMa; anchors.fill: parent
+                                            onClicked: {
+                                                playBeep();
+                                                runAction(
+                                                    tr("Updating remote seat heating..."),
+                                                    "/api/rclimate/set", "extra=seats_heat=" + modelData.val
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 32; anchors.rightMargin: 32
+                                height: 1; color: cDivider
+                            }
+                        }
+
+                        // 4. Remote Climate: Ventilated Front Seats (cooling / Vent-Only starts)
+                        Rectangle {
+                            width: parent.width; height: 108
+                            color: "transparent"
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: rcVentSeatRow.left; anchors.rightMargin: 16
+                                spacing: 4
+
+                                Text {
+                                    text: tr("Front Seat Ventilation (Summer)")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                    height: 38; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: rcSeatsVent !== "off"
+                                          ? tr("Cools front seats (level %1) on summer / Vent-Only start", seatLevelLabel(rcSeatsVent))
+                                          : tr("Off — leave front seat ventilation off during remote climate")
+                                    color: rcSeatsVent !== "off" ? cAccent : cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(19)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                }
+                            }
+
+                            Row {
+                                id: rcVentSeatRow
+                                anchors.right: parent.right; anchors.rightMargin: 32
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+
+                                Repeater {
+                                    model: [
+                                        { val: "off", label: "Off" },
+                                        { val: "3",   label: tr("Low") },
+                                        { val: "4",   label: tr("Med") },
+                                        { val: "5",   label: tr("High") }
+                                    ]
+                                    delegate: Rectangle {
+                                        width: 84; height: 54; radius: 12
+                                        property bool sel: appRoot.rcSeatsVent === modelData.val
+                                        color: sel ? cAccent : (rcVstMa.pressed ? cBtnPressed : cBtnBg)
+                                        border.color: sel ? cAccent : cBtnBorder
+                                        border.width: 1
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: modelData.label
+                                            color: parent.sel ? "#FFFFFF" : cText
+                                            font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                            font.pixelSize: fs(21)
+                                            width: parent.width - 14; height: parent.height
+                                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                            fontSizeMode: Text.HorizontalFit
+                                            minimumPixelSize: 17
+                                        }
+                                        MouseArea {
+                                            id: rcVstMa; anchors.fill: parent
+                                            onClicked: {
+                                                playBeep();
+                                                runAction(
+                                                    tr("Updating remote climate settings..."),
+                                                    "/api/rclimate/set", "extra=seats_vent=" + modelData.val
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 32; anchors.rightMargin: 32
+                                height: 1; color: cDivider
+                            }
+                        }
+
+                        // 5. Climatization Time (Min / Max 5..45 min)
+                        Rectangle {
+                            visible: evFeatures
+                            width: parent.width; height: 114
+                            color: "transparent"
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: rcMinMaxRow.left; anchors.rightMargin: 16
+                                spacing: 4
+
+                                Text {
+                                    text: tr("Climatization Time (Min / Max)")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                    height: 38; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: (rcMinMin === 15 && rcMaxMin === 15)
+                                          ? tr("Stock 15 min — adjust Min/Max to stop early or auto-extend")
+                                          : tr("Runs at least %1 min, up to %2 min until cabin settles", rcMinMin, rcMaxMin)
+                                    color: (rcMinMin !== 15 || rcMaxMin !== 15) ? cAccent : cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(19)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                }
+                            }
+
+                            Row {
+                                id: rcMinMaxRow
+                                anchors.right: parent.right; anchors.rightMargin: 32
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 10
+
+                                // Min Time Stepper
+                                Rectangle {
+                                    width: 192; height: 60; radius: 11
+                                    color: cCardBg
+                                    border.color: cDividerStrong; border.width: 1
+
+                                    Rectangle {
+                                        anchors.left: parent.left; anchors.leftMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 44; height: 46; radius: 8
+                                        color: rcMinDecMa.pressed ? cBtnPressed : cBtnBg
+                                        border.color: rcMinDecMa.pressed ? cAccent : cBtnBorder; border.width: 1
+                                        opacity: appRoot.rcMinMin > 5 ? 1.0 : 0.45
+                                        Text { anchors.centerIn: parent; text: "−"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
+                                        MouseArea {
+                                            id: rcMinDecMa; anchors.fill: parent
+                                            enabled: appRoot.rcMinMin > 5
+                                            onClicked: {
+                                                playBeep();
+                                                var nm = Math.max(5, appRoot.rcMinMin - 5);
+                                                runAction(tr("Updating remote climate duration..."),
+                                                    "/api/rclimate/set", "extra=min_min=" + nm + ",max_min=" + Math.max(nm, appRoot.rcMaxMin));
+                                            }
+                                        }
+                                    }
+                                    Column {
+                                        anchors.centerIn: parent; width: parent.width - 104; spacing: 0
+                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: tr("Min"); color: cTextSub; font.family: "HKMC_FONT_R"; font.pixelSize: fs(16) }
+                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: appRoot.rcMinMin + " min"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15 }
+                                    }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 44; height: 46; radius: 8
+                                        color: rcMinIncMa.pressed ? cBtnPressed : cBtnBg
+                                        border.color: rcMinIncMa.pressed ? cAccent : cBtnBorder; border.width: 1
+                                        opacity: appRoot.rcMinMin < 45 ? 1.0 : 0.45
+                                        Text { anchors.centerIn: parent; text: "+"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
+                                        MouseArea {
+                                            id: rcMinIncMa; anchors.fill: parent
+                                            enabled: appRoot.rcMinMin < 45
+                                            onClicked: {
+                                                playBeep();
+                                                var nm = Math.min(45, appRoot.rcMinMin + 5);
+                                                var nx = Math.max(nm, appRoot.rcMaxMin);
+                                                runAction(tr("Updating remote climate duration..."),
+                                                    "/api/rclimate/set", "extra=min_min=" + nm + ",max_min=" + nx);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Max Time Stepper
+                                Rectangle {
+                                    width: 192; height: 60; radius: 11
+                                    color: cCardBg
+                                    border.color: cDividerStrong; border.width: 1
+
+                                    Rectangle {
+                                        anchors.left: parent.left; anchors.leftMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 44; height: 46; radius: 8
+                                        color: rcMaxDecMa.pressed ? cBtnPressed : cBtnBg
+                                        border.color: rcMaxDecMa.pressed ? cAccent : cBtnBorder; border.width: 1
+                                        opacity: appRoot.rcMaxMin > 5 ? 1.0 : 0.45
+                                        Text { anchors.centerIn: parent; text: "−"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
+                                        MouseArea {
+                                            id: rcMaxDecMa; anchors.fill: parent
+                                            enabled: appRoot.rcMaxMin > 5
+                                            onClicked: {
+                                                playBeep();
+                                                var nx = Math.max(5, appRoot.rcMaxMin - 5);
+                                                var nm = Math.min(appRoot.rcMinMin, nx);
+                                                runAction(tr("Updating remote climate duration..."),
+                                                    "/api/rclimate/set", "extra=min_min=" + nm + ",max_min=" + nx);
+                                            }
+                                        }
+                                    }
+                                    Column {
+                                        anchors.centerIn: parent; width: parent.width - 104; spacing: 0
+                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: tr("Max"); color: cTextSub; font.family: "HKMC_FONT_R"; font.pixelSize: fs(16) }
+                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: appRoot.rcMaxMin + " min"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15 }
+                                    }
+                                    Rectangle {
+                                        anchors.right: parent.right; anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 44; height: 46; radius: 8
+                                        color: rcMaxIncMa.pressed ? cBtnPressed : cBtnBg
+                                        border.color: rcMaxIncMa.pressed ? cAccent : cBtnBorder; border.width: 1
+                                        opacity: appRoot.rcMaxMin < 45 ? 1.0 : 0.45
+                                        Text { anchors.centerIn: parent; text: "+"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
+                                        MouseArea {
+                                            id: rcMaxIncMa; anchors.fill: parent
+                                            enabled: appRoot.rcMaxMin < 45
+                                            onClicked: {
+                                                playBeep();
+                                                var nx = Math.min(45, appRoot.rcMaxMin + 5);
+                                                runAction(tr("Updating remote climate duration..."),
+                                                    "/api/rclimate/set", "extra=min_min=" + appRoot.rcMinMin + ",max_min=" + nx);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                                anchors.leftMargin: 32; anchors.rightMargin: 32
+                                height: 1; color: cDivider
+                            }
+                        }
+
+                        // 6. Remote Climate DLT Logging Toggle
+                        Rectangle {
+                            width: parent.width; height: 92
+                            color: rowRcLogMa.pressed ? cRowPressed : "transparent"
+
+                            Column {
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.left: parent.left; anchors.leftMargin: 36
+                                anchors.right: rcLogSwitch.left; anchors.rightMargin: 24
+                                spacing: 3
+
+                                Text {
+                                    text: tr("Bluelink Remote Climate Log")
+                                    color: cTextStrong
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: 29
+                                    height: 38; verticalAlignment: Text.AlignVCenter
+                                }
+                                Text {
+                                    text: rcLogEnabled
+                                          ? tr("Active — logs TmsRemoteApp requests & 0x4A2 frames in remote-climate.log")
+                                          : tr("Off — enable to inspect Bluelink remote climate events")
+                                    color: cTextSub
+                                    font.family: "HKMC_FONT_R"
+                                    font.pixelSize: fs(20)
+                                    elide: Text.ElideRight
+                                    width: parent.width
+                                    height: 32; verticalAlignment: Text.AlignVCenter
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 17
+                                }
+                            }
+
+                            Rectangle {
+                                id: rcLogSwitch
+                                anchors.right: parent.right; anchors.rightMargin: 36
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 104; height: 50; radius: 25
+                                color: rcLogEnabled ? cAccent : cSwitchOff
+
+                                Rectangle {
+                                    width: 40; height: 40; radius: 20
+                                    y: 5
+                                    x: rcLogEnabled ? 59 : 5
+                                    color: "#FFFFFF"
+                                    Behavior on x { NumberAnimation { duration: 150 } }
+                                }
+                            }
+
+                            MouseArea {
+                                id: rowRcLogMa; anchors.fill: parent
+                                onClicked: {
+                                    playBeep();
+                                    runAction(
+                                        tr("Updating remote climate log..."),
+                                        "/api/rclimate/log", "extra=" + (rcLogEnabled ? "off" : "on")
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 950; y: 0; width: 1; height: parent.height
+                color: cDivider
+            }
+
+            // Right Climate Summary Panel
+            Item {
+                x: 951; y: 0; width: 589; height: parent.height
+
+                Column {
+                    anchors.top: parent.top; anchors.topMargin: 18
+                    anchors.left: parent.left; anchors.leftMargin: 32
+                    anchors.right: parent.right; anchors.rightMargin: 32
+                    spacing: 14
+
+                    Text {
+                        text: tr("Climate Services Status")
+                        color: cTextStrong
+                        font.family: "HKMC_FONT_B"
+                        font.pixelSize: fs(26)
+                        height: 38; verticalAlignment: Text.AlignVCenter
+                    }
+
+                    Rectangle {
+                        width: parent.width; height: evFeatures ? 246 : 214; radius: 14
+                        color: cCardBg
+                        border.color: cDividerStrong
+                        border.width: 1
+
+                        Column {
+                            anchors.fill: parent
+                            anchors.leftMargin: 18; anchors.rightMargin: 18
+                            anchors.topMargin: 12; anchors.bottomMargin: 12
+                            spacing: 4
+
+                            Repeater {
+                                model: [
+                                    { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: ahEnabled },
+                                    { k: tr("Summer Vent-Only"), v: ventOnlyModeLabel(rcVentOnly), hi: rcVentOnly !== "off" },
+                                    { k: tr("Air intake"), v: recircModeLabel(rcRecirc), hi: rcRecirc !== "stock" },
+                                    { k: tr("Remote seat heat"), v: seatLevelLabel(rcSeats), hi: rcSeats !== "off" },
+                                    { k: tr("Remote seat vent"), v: seatLevelLabel(rcSeatsVent), hi: rcSeatsVent !== "off" },
+                                    { ev: true, k: tr("Climatization time"), v: rcMinMin + "–" + rcMaxMin + " min", hi: (rcMinMin !== 15 || rcMaxMin !== 15) },
+                                    { k: tr("Remote climate log"), v: rcLogEnabled ? "ON" : "Off", hi: rcLogEnabled }
+                                ].filter(function(o) { return evFeatures || !o.ev; })
+                                delegate: Row {
+                                    width: parent ? parent.width : 0
+                                    Text {
+                                        width: parent.width * 0.56
+                                        text: modelData.k
+                                        color: cTextSub
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17; height: 28; verticalAlignment: Text.AlignVCenter
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        width: parent.width * 0.44
+                                        horizontalAlignment: Text.AlignRight
+                                        text: modelData.v
+                                        color: modelData.hi ? cAccent : cTextStrong
+                                        font.family: modelData.hi ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(20); height: 28; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17; elide: Text.ElideRight
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // Row 2b: Bluelink Remote Climate — Auto-Extend Cycles (1x / 2x / 3x)
+                    Text {
+                        width: parent.width
+                        text: appRoot.climateSubTab === 0
+                              ? tr("Ignition auto-heat triggers once per cold startup based on outside temperature and live door boarding without overriding manual changes.")
+                              : tr("Smart Vent-Only flushes hot summer cabin air with fresh outside air (A/C & PTC off) on mild Bluelink starts while keeping Max Cooling (LO) A/C and winter heating active.")
+                        color: cText
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(20)
+                        lineHeightMode: Text.FixedHeight; lineHeight: 30
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
+
+        // =====================================================================
+        // TAB 2: VEHICLE & CONTROLS (Pre-conditioning, Star Buttons, SLI, Status Bar)
+        // =====================================================================
+        Item {
+            visible: appRoot.currentTab === 2
+            anchors.fill: parent
+
+            Flickable {
+                x: 0; y: 0; width: 950; height: parent.height
+                contentWidth: width
+                contentHeight: tab1Col.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: tab1Col
+                    width: 950
+
+                    // Row 1: Manual Battery Pre-conditioning
                     Rectangle {
                         visible: evFeatures
                         width: parent.width; height: 112
-                        color: "transparent"
+                        color: rowPcMa.pressed ? cRowPressed : "transparent"
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: rcExtRow.left; anchors.rightMargin: 16
+                            anchors.right: pcSwitch.left; anchors.rightMargin: 24
                             spacing: 4
 
                             Text {
-                                text: tr("Remote Climate: Duration")
+                                text: tr("Manual Battery Pre-conditioning")
                                 color: cTextStrong
                                 font.family: "HKMC_FONT_R"
-                                font.pixelSize: 30
+                                font.pixelSize: 31
                                 height: 40; verticalAlignment: Text.AlignVCenter
                             }
                             Text {
-                                text: rcExtend === "2"
-                                      ? tr("3x cycles — auto-extends Bluelink climate twice while locked")
-                                      : (rcExtend === "1"
-                                         ? tr("2x cycles — auto-extends Bluelink climate once while locked")
-                                         : tr("1x — single stock Bluelink cycle (10–15 min)"))
-                                color: rcExtend !== "0" ? cAccent : cTextSub
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: fs(20)
+                                text: precondRunning
+                                      ? (tr("ACTIVE · %1 / %2 min — sending CAN 0x4ED/0x0C7", Math.floor(precondElapsed / 60), Math.floor(precondMax / 60)))
+                                      : tr("Off — trigger battery heating without setting a nav charger")
+                                color: precondRunning ? cWarn : cTextSub
+                                font.family: precondRunning ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                font.pixelSize: fs(21)
                                 elide: Text.ElideRight
                                 width: parent.width
-                                height: 32; verticalAlignment: Text.AlignVCenter
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 17
-                            }
-                        }
-
-                        Row {
-                            id: rcExtRow
-                            anchors.right: parent.right; anchors.rightMargin: 32
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: 8
-
-                            Repeater {
-                                model: [
-                                    { val: "0", label: "1x" },
-                                    { val: "1", label: "2x" },
-                                    { val: "2", label: "3x" }
-                                ]
-                                delegate: Rectangle {
-                                    width: 96; height: 56; radius: 12
-                                    property bool sel: appRoot.rcExtend === modelData.val
-                                    color: sel ? cAccent : (rcExtMa.pressed ? cBtnPressed : cBtnBg)
-                                    border.color: sel ? cAccent : cBtnBorder
-                                    border.width: 1
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: modelData.label
-                                        color: parent.sel ? "#FFFFFF" : cText
-                                        font.family: parent.sel ? "HKMC_FONT_B" : "HKMC_FONT_R"
-                                        font.pixelSize: fs(22)
-                                        width: parent.width - 16; height: parent.height
-                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                                        fontSizeMode: Text.HorizontalFit
-                                        minimumPixelSize: 19
-                                    }
-                                    MouseArea {
-                                        id: rcExtMa; anchors.fill: parent
-                                        onClicked: {
-                                            playBeep();
-                                            runAction(
-                                                tr("Updating remote climate duration..."),
-                                                "/api/rclimate/extend", "extra=" + modelData.val
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                            anchors.leftMargin: 32; anchors.rightMargin: 32
-                            height: 1; color: cDivider
-                        }
-                    }
-
-                    // Row 3: Remote Climate DLT Logging Toggle
-                    Rectangle {
-                        width: parent.width; height: 92
-                        color: rowRcLogMa.pressed ? cRowPressed : "transparent"
-
-                        Column {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left; anchors.leftMargin: 36
-                            anchors.right: rcLogSwitch.left; anchors.rightMargin: 24
-                            spacing: 3
-
-                            Text {
-                                text: tr("Bluelink Remote Climate Log")
-                                color: cTextStrong
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: 29
-                                height: 38; verticalAlignment: Text.AlignVCenter
-                            }
-                            Text {
-                                text: rcLogEnabled
-                                      ? tr("Active — logs TmsRemoteApp requests & 0x4A2 frames in remote-climate.log")
-                                      : tr("Off — enable to inspect Bluelink remote climate events")
-                                color: cTextSub
-                                font.family: "HKMC_FONT_R"
-                                font.pixelSize: fs(20)
-                                elide: Text.ElideRight
-                                width: parent.width
-                                height: 32; verticalAlignment: Text.AlignVCenter
+                                height: 34; verticalAlignment: Text.AlignVCenter
                                 fontSizeMode: Text.HorizontalFit
                                 minimumPixelSize: 17
                             }
                         }
 
                         Rectangle {
-                            id: rcLogSwitch
+                            id: pcSwitch
                             anchors.right: parent.right; anchors.rightMargin: 36
                             anchors.verticalCenter: parent.verticalCenter
                             width: 104; height: 50; radius: 25
-                            color: rcLogEnabled ? cAccent : cSwitchOff
+                            color: precondRunning ? cWarn : cSwitchOff
 
                             Rectangle {
                                 width: 40; height: 40; radius: 20
                                 y: 5
-                                x: rcLogEnabled ? 59 : 5
+                                x: precondRunning ? 59 : 5
                                 color: "#FFFFFF"
                                 Behavior on x { NumberAnimation { duration: 150 } }
                             }
@@ -3466,13 +4050,22 @@ Rectangle {
                         }
 
                         MouseArea {
-                            id: rowRcLogMa; anchors.fill: parent
+                            id: rowPcMa; anchors.fill: parent
                             onClicked: {
                                 playBeep();
-                                runAction(
-                                    tr("Updating remote climate log..."),
-                                    "/api/rclimate/log", "extra=" + (rcLogEnabled ? "off" : "on")
-                                );
+                                if (precondRunning) {
+                                    runAction(
+                                        tr("Stopping pre-conditioning..."),
+                                        "/api/precond/stop", "", null,
+                                        tr("Battery pre-conditioning stopped.")
+                                    );
+                                } else {
+                                    runAction(
+                                        tr("Requesting pre-conditioning..."),
+                                        "/api/precond/start", "", null,
+                                        tr("Pre-conditioning requested (starts in ~1 min if < 21 C).")
+                                    );
+                                }
                             }
                         }
                     }
@@ -4079,10 +4672,10 @@ Rectangle {
         }
 
         // =====================================================================
-        // TAB 2: WI-FI DETAILS
+        // TAB 3: WI-FI DETAILS
         // =====================================================================
         Item {
-            visible: appRoot.currentTab === 2
+            visible: appRoot.currentTab === 3
             anchors.fill: parent
 
             Column {
@@ -4217,10 +4810,10 @@ Rectangle {
         }
 
         // =====================================================================
-        // TAB 3: WI-FI NETWORKS
+        // TAB 4: WI-FI NETWORKS
         // =====================================================================
         Item {
-            visible: appRoot.currentTab === 3
+            visible: appRoot.currentTab === 4
             anchors.fill: parent
 
             Column {
@@ -4617,10 +5210,10 @@ Rectangle {
         }
 
         // =====================================================================
-        // TAB 4: TOOLS & LOGS (Log Viewer + USB Export, CAN Logger, Run from USB)
+        // TAB 5: TOOLS & LOGS (Log Viewer + USB Export, CAN Logger, Run from USB)
         // =====================================================================
         Item {
-            visible: appRoot.currentTab === 4
+            visible: appRoot.currentTab === 5
             anchors.fill: parent
 
             // Top OOTB Segmented Sub-Tab Bar (y: 0..68)
@@ -5611,10 +6204,10 @@ Rectangle {
         }
 
         // =====================================================================
-        // TAB 5: SETTINGS (OOTB Hyundai Language Radio List + App Info)
+        // TAB 6: SETTINGS (OOTB Hyundai Language Radio List + App Info)
         // =====================================================================
         Item {
-            visible: appRoot.currentTab === 5
+            visible: appRoot.currentTab === 6
             anchors.fill: parent
 
             // Left Settings Column (x: 0..950)

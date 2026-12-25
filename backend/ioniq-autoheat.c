@@ -6,9 +6,10 @@
  *
  * Architecture (100% firmware-verified against 260128/260820 AppVH, AppHomeScreen, TmsRemoteApp,
  * and micommanager_userspace):
- *   1. Executed from tmpfs as /run/ioniqapp/CANService so /proc/<pid>/exe satisfies
- *      micommanager_userspace's sender whitelist without colliding with /tmp/CANService (iap2vs),
- *      /run/ioniqapp/AppHomeScreen (ioniq-sli.sh), or `pidof AppHomeScreen`.
+ *   1. Executed from tmpfs as /run/ioniqapp/TestCrypto so /proc/<pid>/exe satisfies
+ *      micommanager_userspace's sender whitelist without colliding with /navi/Bin/CANService
+ *      (killed by AppNavi on launch), /tmp/CANService (iap2vs), /run/ioniqapp/AppHomeScreen
+ *      (ioniq-sli.sh), or `pidof AppHomeScreen`.
  *   2. Watches System D-Bus (com.lge.car.micom.tmu):
  *        - NotifyTMUPowerConditionEvent (0x8340, ay): real vehicle IGN bit ((b[0] >> 1) & 1),
  *          distinct from Bluelink Remote Climate IGN3 ((b[0] >> 5) & 1).
@@ -55,6 +56,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -868,6 +870,106 @@ static int any_passenger_occupied(const DoorTracker *dt, const CanSnapshot *snap
     for (int z = ZONE_PAS; z < NUM_SEATS; z++) {
         if (zone_is_occupied(dt, snap, z, eval_ms)) return 1;
     }
+    return 0;
+}
+
+static void door_tracker_save(const DoorTracker *dt, int ign_on, int64_t now_ms) {
+    if (!dt) return;
+    char path[PATH_MAX];
+    char tmp[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/autoheat.doors", run_dir());
+    snprintf(tmp, sizeof(tmp), "%s/autoheat.doors.tmp.%d", run_dir(), (int)getpid());
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return;
+
+    long long ign_off_age = -1;
+    if (dt->ign_off_ms > 0 && now_ms >= dt->ign_off_ms) {
+        ign_off_age = (long long)(now_ms - dt->ign_off_ms);
+    }
+    long long pre_age[NUM_SEATS];
+    for (int i = 0; i < NUM_SEATS; i++) {
+        if (dt->pre_ign_boarded_ms[i] > 0 && now_ms >= dt->pre_ign_boarded_ms[i]) {
+            pre_age[i] = (long long)(now_ms - dt->pre_ign_boarded_ms[i]);
+        } else {
+            pre_age[i] = -1;
+        }
+    }
+
+    fprintf(fp,
+            "ign_on=%d\n"
+            "open_mask=%u\n"
+            "unlock_mask=%u\n"
+            "live_mask=%d\n"
+            "saw_locked=%d\n"
+            "saved_ms=%lld\n"
+            "ign_off_age_ms=%lld\n"
+            "pre_age_0=%lld\n"
+            "pre_age_1=%lld\n"
+            "pre_age_2=%lld\n"
+            "pre_age_3=%lld\n",
+            ign_on ? 1 : 0,
+            (unsigned)dt->cur_open_mask,
+            (unsigned)dt->cur_unlock_mask,
+            dt->live_boarded_mask,
+            dt->saw_all_locked_since_ign_off ? 1 : 0,
+            (long long)now_ms,
+            ign_off_age,
+            pre_age[0], pre_age[1], pre_age[2], pre_age[3]);
+    fclose(fp);
+    chmod(tmp, 0644);
+    smack_floor(tmp);
+    (void)rename(tmp, path);
+    smack_floor(path);
+}
+
+static int door_tracker_load(DoorTracker *dt, int *ign_on_out, int64_t now_ms) {
+    if (!dt) return -1;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/autoheat.doors", run_dir());
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+
+    door_tracker_init(dt);
+    int ign_on = 0;
+    int64_t saved_ms = -1;
+    int64_t ign_off_age = -1;
+    int64_t pre_age[NUM_SEATS] = { -1, -1, -1, -1 };
+    char line[128];
+    while (fgets(line, sizeof(line), fp)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *k = line;
+        const char *v = eq + 1;
+        if (strcmp(k, "ign_on") == 0) ign_on = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "open_mask") == 0) dt->cur_open_mask = (uint8_t)(strtoul(v, NULL, 10) & 0x0Fu);
+        else if (strcmp(k, "unlock_mask") == 0) dt->cur_unlock_mask = (uint8_t)(strtoul(v, NULL, 10) & 0x0Fu);
+        else if (strcmp(k, "live_mask") == 0) dt->live_boarded_mask = atoi(v) & 0x0F;
+        else if (strcmp(k, "saw_locked") == 0) dt->saw_all_locked_since_ign_off = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "saved_ms") == 0) saved_ms = (int64_t)strtoll(v, NULL, 10);
+        else if (strcmp(k, "ign_off_age_ms") == 0) ign_off_age = (int64_t)strtoll(v, NULL, 10);
+        else if (strcmp(k, "pre_age_0") == 0) pre_age[0] = (int64_t)strtoll(v, NULL, 10);
+        else if (strcmp(k, "pre_age_1") == 0) pre_age[1] = (int64_t)strtoll(v, NULL, 10);
+        else if (strcmp(k, "pre_age_2") == 0) pre_age[2] = (int64_t)strtoll(v, NULL, 10);
+        else if (strcmp(k, "pre_age_3") == 0) pre_age[3] = (int64_t)strtoll(v, NULL, 10);
+    }
+    fclose(fp);
+
+    if (saved_ms < 0 || now_ms < saved_ms) return -1;
+    int64_t delta = now_ms - saved_ms;
+    if (ign_off_age >= 0) {
+        int64_t total_off = ign_off_age + delta;
+        dt->ign_off_ms = (now_ms > total_off) ? (now_ms - total_off) : 1;
+    }
+    for (int i = 0; i < NUM_SEATS; i++) {
+        if (pre_age[i] >= 0) {
+            int64_t total_age = pre_age[i] + delta;
+            if (total_age <= PRE_IGN_EXPIRE_MS) {
+                dt->pre_ign_boarded_ms[i] = (now_ms > total_age) ? (now_ms - total_age) : 1;
+            }
+        }
+    }
+    if (ign_on_out) *ign_on_out = ign_on;
     return 0;
 }
 
@@ -1842,9 +1944,10 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
         }
     }
 
-    /* Single bounded ACK check + at most 1 retry if an ECU was still waking at IGN + 5s */
+    /* Single bounded ACK check + at most 1 retry if an ECU was still waking or busy */
     int any_sent = wheel_sent || drv_only_sent || seat_sent[0] || seat_sent[1] || seat_sent[2] || seat_sent[3];
-    if (!mock && any_sent && !is_manual_test && !g_stop_flag) {
+    (void)is_manual_test;
+    if (!mock && any_sent && !g_stop_flag) {
         sleep_ms(850);
         CanSnapshot ack;
         if (prime_and_read_can_snapshot(bus, cfg, &ack, 700) == 0) {
@@ -1944,10 +2047,18 @@ static int cmd_trigger(const char *reason) {
     config_load(&cfg);
     DoorTracker dt;
     door_tracker_init(&dt);
-    /* For manual UI Test: if Driver Only Solo is active, default to solo driver (0x01) unless
-     * IONIQAPP_MOCK_DOORS overrides; otherwise simulate all doors open (0x0F) to test door seats. */
+    int64_t now = monotonic_ms();
     if (!is_mock_mode()) {
-        dt.cur_open_mask = (cfg.driver_only_mode == MODE_SOLO) ? (1u << ZONE_DRV) : 0x0Fu;
+        int live_ign = 0;
+        if (door_tracker_load(&dt, &live_ign, now) == 0 &&
+            (live_ign || dt.cur_open_mask != 0 || dt.live_boarded_mask != 0 ||
+             any_passenger_occupied(&dt, NULL, now))) {
+            /* Preserve live passenger/rear door boarding state tracked by watch daemon while
+             * always treating the driver seat as occupied during an interactive UI Test. */
+            dt.live_boarded_mask |= (1 << ZONE_DRV);
+        } else {
+            dt.cur_open_mask = (cfg.driver_only_mode == MODE_SOLO) ? (1u << ZONE_DRV) : 0x0Fu;
+        }
     }
     int zone_done[NUM_SEATS] = {0, 0, 0, 0};
     int wheel_done = 0;
@@ -1987,6 +2098,17 @@ static int cmd_watch(void) {
         return 0;
     }
 
+    char lock_path[PATH_MAX];
+    snprintf(lock_path, sizeof(lock_path), "%s/autoheat.lock", run_dir());
+    int lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (lock_fd >= 0) {
+        smack_floor(lock_path);
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            close(lock_fd);
+            return 0;
+        }
+    }
+
     char pgf[PATH_MAX];
     write_pidfile(pgf, sizeof(pgf));
     log_msg("==== autoheat watcher started (pid=%d drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] drv_only=%s) ====",
@@ -2023,6 +2145,11 @@ static int cmd_watch(void) {
     door_tracker_init(&dt);
 
     int ign_on = 0;
+    int loaded_ign = 0;
+    if (door_tracker_load(&dt, &loaded_ign, monotonic_ms()) == 0) {
+        /* Preserve any pre-ignition or mid-trip door boarding across watcher reload/restart */
+        (void)loaded_ign;
+    }
     int synced_initial_ign = 0;
     int64_t eval_due_ms = 0;
     const char *eval_reason = "ign_on";
@@ -2073,6 +2200,7 @@ static int cmd_watch(void) {
                             drv_only_state = 0;
                             eval_due_ms = now + IGN_SETTLE_MS;
                             eval_reason = "boot_ign_on";
+                            door_tracker_save(&dt, ign_on, now);
                             log_msg("initial ask_ign_status=1 -> scheduling auto-heat in %lld ms",
                                     (long long)IGN_SETTLE_MS);
                         }
@@ -2145,6 +2273,7 @@ static int cmd_watch(void) {
                                 if (new_ign != ign_on) {
                                     ign_on = new_ign;
                                     door_tracker_on_ign_edge(&dt, ign_on, now);
+                                    door_tracker_save(&dt, ign_on, now);
                                     if (ign_on) {
                                         initial_pass_done = 0;
                                         memset(zone_done, 0, sizeof(zone_done));
@@ -2162,6 +2291,7 @@ static int cmd_watch(void) {
                                 }
                             } else if (strcmp(mv.member_name, "NotifyTMUBCANCARIFEvent") == 0) {
                                 int live_new = door_tracker_on_carif(&dt, b0, now, ign_on);
+                                door_tracker_save(&dt, ign_on, now);
                                 if (ign_on && initial_pass_done && live_new != 0) {
                                     int need_board_eval = 0;
                                     for (int z = ZONE_PAS; z < NUM_SEATS; z++) {
@@ -2210,6 +2340,7 @@ static int cmd_watch(void) {
                             if (v != ign_on) {
                                 ign_on = (int)v;
                                 door_tracker_on_ign_edge(&dt, ign_on, now);
+                                door_tracker_save(&dt, ign_on, now);
                                 if (ign_on) {
                                     initial_pass_done = 0;
                                     memset(zone_done, 0, sizeof(zone_done));
@@ -2235,6 +2366,7 @@ static int cmd_watch(void) {
     dbus_conn_close(&sys_bus);
     dbus_conn_close(&sess_bus);
     unlink(pgf);
+    if (lock_fd >= 0) close(lock_fd);
     log_msg("watcher stopped cleanly");
     return 0;
 }
@@ -2439,6 +2571,37 @@ static int run_selftest(void) {
     (void)door_tracker_on_carif(&dt, 0x2Fu, 510000, 0); /* within 90s exit cooldown */
     (void)door_tracker_on_carif(&dt, 0x0Fu, 515000, 0);
     CHECK(door_zone_is_boarded(&dt, ZONE_PAS, 550000) == 0, "90s exit cooldown ignores passenger exit");
+
+    /* 6. autoheat.doors save/load persistence across cmd_watch & cmd_trigger */
+    char prev_rd[PATH_MAX] = "";
+    const char *erd = getenv("IONIQAPP_RUNDIR");
+    if (erd) snprintf(prev_rd, sizeof(prev_rd), "%s", erd);
+    char test_rd[128];
+    snprintf(test_rd, sizeof(test_rd), "/tmp/ioniq-ah-selftest-%d", (int)getpid());
+    mkdir(test_rd, 0755);
+    setenv("IONIQAPP_RUNDIR", test_rd, 1);
+    {
+        DoorTracker sdt, ldt;
+        door_tracker_init(&sdt);
+        (void)door_tracker_on_carif(&sdt, 0x3Fu, 200000, 0); /* Drv+Pas pre-ign */
+        door_tracker_on_ign_edge(&sdt, 1, 205000);
+        (void)door_tracker_on_carif(&sdt, 0x4Fu, 210000, 1); /* RL mid-trip */
+        door_tracker_save(&sdt, 1, 210000);
+
+        int lign = 0;
+        CHECK(door_tracker_load(&ldt, &lign, 215000) == 0, "door_tracker_load ok");
+        CHECK(lign == 1, "loaded ign_on=1");
+        CHECK(door_zone_is_boarded(&ldt, ZONE_PAS, 215000) == 1, "loaded pre-ign Pas boarding");
+        CHECK(door_zone_is_boarded(&ldt, ZONE_RL, 215000) == 1, "loaded live RL boarding");
+        CHECK(door_zone_is_boarded(&ldt, ZONE_RR, 215000) == 0, "loaded RR stays unboarded");
+
+        char dp[PATH_MAX];
+        snprintf(dp, sizeof(dp), "%s/autoheat.doors", test_rd);
+        unlink(dp);
+        rmdir(test_rd);
+    }
+    if (prev_rd[0]) setenv("IONIQAPP_RUNDIR", prev_rd, 1);
+    else unsetenv("IONIQAPP_RUNDIR");
 
     printf("SELFTEST OK\n");
     return 0;

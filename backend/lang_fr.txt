@@ -123,3 +123,7 @@ autoheat_off=Chauffage auto au démarrage désactivé (toutes les zones sur Arr�
 autoheat_invalid=Réglage de chauffage automatique non valide.
 autoheat_tested=Test chauffage au démarrage : %s
 autoheat_test_failed=Échec du test de chauffage au démarrage (%s).
+autoproj_on=Ouverture auto CarPlay / Android Auto activée (bascule automatiquement depuis l'accueil après le démarrage).
+autoproj_off=Ouverture auto CarPlay / Android Auto désactivée (reste sur l'écran d'accueil au démarrage).
+rclimate_saved=Réglages de climatisation à distance Bluelink enregistrés.
+rclimate_invalid=Réglage de climatisation à distance Bluelink non valide.

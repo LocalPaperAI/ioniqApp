@@ -77,6 +77,7 @@ release: daemon termd qmlpatch autoheat check-abi check-i18n icons
 	cp backend/ioniq-canlog.sh $(STAGE)/bin/ioniq-canlog.sh
 	cp backend/ioniq-bootlogo.sh $(STAGE)/bin/ioniq-bootlogo.sh
 	cp backend/ioniq-fastboot.sh $(STAGE)/bin/ioniq-fastboot.sh
+	cp backend/ioniq-autoproj.sh $(STAGE)/bin/ioniq-autoproj.sh
 	cp backend/ioniq-evpanel.sh $(STAGE)/bin/ioniq-evpanel.sh
 	cp backend/udhcpc.script $(STAGE)/bin/udhcpc.script
 	cp systemd/ioniqapp-boot.sh $(STAGE)/bin/ioniqapp-boot.sh
