@@ -1661,18 +1661,30 @@ cmd_logs_export() {
         printf '{"ok":false,"error":"no_usb","message":"%s"}\n' "$(msg export_no_usb)"
         return
     fi
+    _h_can=$(helper_path ioniq-canlog.sh)
+    if [ -x "$_h_can" ]; then
+        /bin/sh "$_h_can" flush >/dev/null 2>&1 || true
+    fi
     _col=$(helper_path collect_logs.sh)
     if [ -z "$_sel" ] && [ -f "$_col" ]; then
-        # Generate full privacy-redacted ioniqApp-bugreport.txt + ioniqApp-logs.tar.gz + IONIQAPP-LOGS-READY.txt
-        COLLECT_NO_POPUP=1 /bin/sh "$_col" "$_usb" >/dev/null 2>&1 || true
-        # Also export any full CAN capture .txt files (redacted) if present
+        # Export any full CAN capture .txt files FIRST and atomically (.tmp -> mv) so an active or
+        # multi-file CAN session is written immediately and can never leave a 0-byte file on USB.
         if ls "$LOG_DIR"/can/*.txt >/dev/null 2>&1; then
             _cdest="$_usb/ioniq-can-$(date '+%Y%m%d-%H%M%S' 2>/dev/null || echo 0)"
             mkdir -p "$_cdest" 2>/dev/null || true
             for _cf in "$LOG_DIR"/can/*.txt; do
-                [ -f "$_cf" ] && /bin/sh "$_col" --redact-stdin < "$_cf" > "$_cdest/${_cf##*/}" 2>/dev/null || true
+                [ -f "$_cf" ] || continue
+                _cbn=${_cf##*/}
+                _ctmp="$_cdest/.${_cbn}.tmp.$$"
+                if /bin/sh "$_col" --redact-stdin < "$_cf" > "$_ctmp" 2>/dev/null && { [ -s "$_ctmp" ] || [ ! -s "$_cf" ]; }; then
+                    mv -f "$_ctmp" "$_cdest/$_cbn" 2>/dev/null || rm -f "$_ctmp" 2>/dev/null || true
+                else
+                    rm -f "$_ctmp" 2>/dev/null || true
+                fi
             done
         fi
+        # Generate full privacy-redacted ioniqApp-bugreport.txt + ioniqApp-logs.tar.gz + IONIQAPP-LOGS-READY.txt
+        COLLECT_NO_POPUP=1 /bin/sh "$_col" "$_usb" >/dev/null 2>&1 || true
         sync 2>/dev/null || true
         _kb=$(( ($(wc -c < "$_usb/ioniqApp-bugreport.txt" 2>/dev/null | tr -d ' ' || echo 0) + 1023) / 1024 ))
         log "logs_export: wrote privacy-redacted ioniqApp-bugreport.txt (${_kb} KB) + ioniqApp-logs.tar.gz to $_usb"
@@ -1689,8 +1701,14 @@ cmd_logs_export() {
         _sub=${_k%%/*}
         _bn=${_k#*/}
         mkdir -p "$_dest/$_sub" 2>/dev/null || true
+        _tmp="$_dest/$_sub/.${_bn}.tmp.$$"
         if [ -f "$_col" ]; then
-            /bin/sh "$_col" --redact-stdin < "$_src" > "$_dest/$_sub/$_bn" 2>/dev/null || cp -f "$_src" "$_dest/$_sub/$_bn" 2>/dev/null || return 0
+            if /bin/sh "$_col" --redact-stdin < "$_src" > "$_tmp" 2>/dev/null && { [ -s "$_tmp" ] || [ ! -s "$_src" ]; }; then
+                mv -f "$_tmp" "$_dest/$_sub/$_bn" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null; return 0; }
+            else
+                rm -f "$_tmp" 2>/dev/null || true
+                cp -f "$_src" "$_dest/$_sub/$_bn" 2>/dev/null || return 0
+            fi
         else
             cp -f "$_src" "$_dest/$_sub/$_bn" 2>/dev/null || return 0
         fi

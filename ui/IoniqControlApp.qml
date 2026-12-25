@@ -273,6 +273,7 @@ Rectangle {
     property var statusXhr: null
     property var actionXhr: null
     property var scanXhr: null
+    property var statusCbRef: null
     property var actionCbRef: null
     property var scanCbRef: null
 
@@ -283,13 +284,14 @@ Rectangle {
         var finish = function(err, data) {
             if (settled) return;
             settled = true;
-            if (channel === "status") { statusWatchdog.stop(); statusXhr = null; statusInFlight = false; }
+            if (channel === "status") { statusWatchdog.stop(); statusXhr = null; statusCbRef = null; statusInFlight = false; }
             else if (channel === "action") { actionWatchdog.stop(); actionXhr = null; actionCbRef = null; }
             else if (channel === "scan") { scanWatchdog.stop(); scanXhr = null; scanCbRef = null; }
             if (!isDestroyed && cb) cb(err, data);
         };
         if (channel === "status") {
             statusXhr = xhr;
+            statusCbRef = finish;
             statusWatchdog.interval = timeoutMs || 12000;
             statusWatchdog.restart();
         } else if (channel === "action") {
@@ -330,9 +332,14 @@ Rectangle {
         interval: 12000
         repeat: false
         onTriggered: {
-            if (statusXhr) { try { statusXhr.abort(); } catch (e) {} statusXhr = null; }
+            var fn = statusCbRef;
+            statusCbRef = null;
+            var req = statusXhr;
+            statusXhr = null;
             statusInFlight = false;
             backendOnline = false;
+            if (fn) fn("timeout", null);
+            if (req) { try { req.abort(); } catch (e) {} }
         }
     }
 
@@ -341,11 +348,13 @@ Rectangle {
         interval: 35000
         repeat: false
         onTriggered: {
-            if (actionXhr) { try { actionXhr.abort(); } catch (e) {} actionXhr = null; }
             var fn = actionCbRef;
             actionCbRef = null;
+            var req = actionXhr;
+            actionXhr = null;
             if (fn) fn(tr("Backend request timed out"), null);
             else { busy = false; busyLabel = ""; }
+            if (req) { try { req.abort(); } catch (e) {} }
         }
     }
 
@@ -354,11 +363,13 @@ Rectangle {
         interval: 25000
         repeat: false
         onTriggered: {
-            if (scanXhr) { try { scanXhr.abort(); } catch (e) {} scanXhr = null; }
             var fn = scanCbRef;
             scanCbRef = null;
+            var req = scanXhr;
+            scanXhr = null;
             if (fn) fn(tr("Wi-Fi scan timed out"), null);
             else { scanInProgress = false; }
+            if (req) { try { req.abort(); } catch (e) {} }
         }
     }
 
@@ -519,7 +530,9 @@ Rectangle {
         busy = true;
         busyLabel = label;
         statusGen += 1;
-        var tmo = (path === "/api/wifi/connect") ? 50000 : 35000;
+        var tmo = (path === "/api/wifi/connect") ? 50000
+                : (path === "/api/logs/export") ? 130000
+                : 35000;
         apiRequest("POST", path, body, function(err, d) {
             busy = false;
             busyLabel = "";

@@ -2,7 +2,7 @@
 # ioniq-canlog.sh - One-tap CAN/MCU logger from rotating DLT offline trace (/log_data/dltlog).
 # Captures TX (micommanager writes), RX (QCANControllerListener), SIG (onCAN_data_received),
 # raw MCU< / MCU>, and MARK timestamps into /rw_data/ioniqapp/logs/can/can-<ts>.txt (40 MB cap).
-# Usage: ioniq-canlog.sh {on|off|state|mark <text>|file|lines|size|keeper}
+# Usage: ioniq-canlog.sh {on|off|flush|state|mark <text>|file|lines|size|keeper}
 set -u
 
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
@@ -22,7 +22,28 @@ CUR="$RUNDIR/canlog.cur"
 IDX="$RUNDIR/canlog.idx"
 MAXF="$RUNDIR/canlog.max"
 SUMF="$RUNDIR/canlog.sum"
+LOCKDIR="$RUNDIR/canlog.lock"
 CAP_BYTES=41943040
+
+acquire_pass_lock() {
+    _tries=0
+    while ! mkdir "$LOCKDIR" 2>/dev/null; do
+        _lp=$(cat "$LOCKDIR/pid" 2>/dev/null || echo "")
+        if [ -n "$_lp" ] && ! kill -0 "$_lp" 2>/dev/null; then
+            rm -rf "$LOCKDIR" 2>/dev/null || true
+            continue
+        fi
+        _tries=$((_tries + 1))
+        [ "$_tries" -ge 40 ] && return 1
+        usleep 100000 2>/dev/null || sleep 1
+    done
+    printf '%s\n' "$$" > "$LOCKDIR/pid" 2>/dev/null || true
+    return 0
+}
+
+release_pass_lock() {
+    rm -rf "$LOCKDIR" 2>/dev/null || true
+}
 
 is_running() {
     [ -f "$PIDF" ] || return 1
@@ -35,6 +56,7 @@ file_size() {
 }
 
 do_pass() {
+    acquire_pass_lock || return 0
     if [ "${IONIQAPP_MOCK:-0}" = "1" ] || ! command -v dlt-convert >/dev/null 2>&1 || ! ls "$DLT"/*.dlt >/dev/null 2>&1; then
         if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
             _ts=$(date '+%H:%M:%S' 2>/dev/null || echo 00:00:00)
@@ -42,6 +64,7 @@ do_pass() {
             printf '%s  RX   0x036  00 00 00 00 00 00 00 00\n' "$_ts" >> "$CAP" 2>/dev/null || true
             printf '%s  SIG  BMS_SoC=74.0%% Gear=P\n' "$_ts" >> "$CAP" 2>/dev/null || true
         fi
+        release_pass_lock
         return 0
     fi
     _cur=$(cat "$IDX" 2>/dev/null || echo "")
@@ -85,6 +108,7 @@ do_pass() {
         ' >> "$CAP" 2>/dev/null || true
         printf '%s %s\n' "$k" "$(cat "$MAXF" 2>/dev/null || echo -1)" > "$IDX"
     done
+    release_pass_lock
 }
 
 write_view() {
@@ -122,8 +146,8 @@ build_summary() {
 run_keeper() {
     CAP=$(cat "$CUR" 2>/dev/null || echo "")
     [ -n "$CAP" ] || exit 1
-    : > "$IDX"
-    trap 'exit 0' TERM INT
+    [ -f "$IDX" ] || : > "$IDX"
+    trap 'release_pass_lock; exit 0' TERM INT
     while :; do
         if [ "$(file_size "$CAP")" -gt "$CAP_BYTES" ]; then
             printf '%s  MARK 40 MB cap reached - stopped\n' "$(date '+%H:%M:%S' 2>/dev/null || echo 00:00:00)" >> "$CAP"
@@ -161,7 +185,8 @@ case "${1:-state}" in
             echo "# columns: time type id data"
         } > "$CAP"
         printf '%s\n' "$CAP" > "$CUR"
-        chsmack -a '_' "$CAP" "$CUR" 2>/dev/null || true
+        : > "$IDX"
+        chsmack -a '_' "$CAP" "$CUR" "$IDX" 2>/dev/null || true
         if command -v setsid >/dev/null 2>&1; then
             setsid /bin/sh "$0" keeper </dev/null >/dev/null 2>&1 &
         else
@@ -202,6 +227,19 @@ case "${1:-state}" in
         fi
         echo "marked:$_txt"
         ;;
+    flush)
+        if is_running; then
+            CAP=$(cat "$CUR" 2>/dev/null || echo "")
+            if [ -n "$CAP" ] && [ -f "$CAP" ]; then
+                do_pass
+                _started=$(sed -n '1s/^# started //p' "$CAP" 2>/dev/null || echo "")
+                write_view "ON since ${_started:-now}"
+                echo "flushed:${CAP##*/}:$(wc -l < "$CAP" 2>/dev/null | tr -d ' ')"
+                exit 0
+            fi
+        fi
+        echo "idle"
+        ;;
     keeper)
         run_keeper
         ;;
@@ -225,7 +263,7 @@ case "${1:-state}" in
         [ -n "$_c" ] && [ -f "$_c" ] && file_size "$_c" || echo 0
         ;;
     *)
-        echo "Usage: $0 {on|off|state|mark <text>|file|lines|size|keeper}" >&2
+        echo "Usage: $0 {on|off|flush|state|mark <text>|file|lines|size|keeper}" >&2
         exit 2
         ;;
 esac

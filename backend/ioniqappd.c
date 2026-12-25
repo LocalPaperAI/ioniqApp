@@ -255,7 +255,7 @@ static CtlResult run_ctl(const char *action, const char *ssid, const char *psk,
         if (strcmp(action, "wifi_connect") == 0) timeout_ms = 45000;
         else if (strcmp(action, "wifi_scan") == 0) timeout_ms = 20000;
         else if (strcmp(action, "carplay_live_on") == 0) timeout_ms = 35000;
-        else if (strcmp(action, "logs_export") == 0) timeout_ms = 45000;
+        else if (strcmp(action, "logs_export") == 0) timeout_ms = 120000;
         else if (strcmp(action, "usb_run") == 0) timeout_ms = 15000;
         else if (strcmp(action, "bootlogo_set") == 0) timeout_ms = 45000;
     }

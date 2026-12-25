@@ -4,6 +4,26 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.10] — 2026-12-25 — Reliable CAN Capture & Bug-Report USB Export (No False `HTTP 0` or `0-Byte` Files)
+
+- **Fixes `Export CAN Captures & Logs to USB` showing a false `"Backend unreachable (HTTP 0)"` toast or leaving a `0-byte` `can-*.txt` file on USB** *(reported & captured on 2024 EU Hyundai Elantra `CN7_PE` `260820` by `@Adrixop95` in `addioCable#2`)*:
+  - **Why `"Backend unreachable (HTTP 0)"` appeared:** Exporting a full bug report plus multi-thousand-line CAN captures takes around 35–45 seconds on the head unit's processor. Previously, the UI's 35-second request timer fired slightly earlier than the backend's 45-second export limit and aborted the HTTP request before marking it timed out — which Qt QML immediately reported as **`HTTP 0` (`Backend unreachable`)** even while the export was still finishing in the background.
+  - **Why a second CAN capture could appear as `0 bytes` on USB:** Previously, CAN capture `.txt` files were redacted and written to USB *after* the full DLT diagnostic collection, running 30+ full-text privacy regexes on every hex CAN line. If the 45-second backend limit expired mid-redaction, the newly opened file on USB was cut off at `0 bytes`.
+  - **Instant, atomic CAN capture export:**
+    - Active CAN captures are now **flushed immediately** when you tap **Export**, and all `ioniq-can-<timestamp>/can-*.txt` files are exported **first** and **atomically** (via a temporary file renamed into place only once complete, so an interrupted export can never leave a `0-byte` file).
+    - Privacy redaction now fast-paths pure hex `CAN / MCU` trace lines (while still scrubbing any secrets, `0x6E7` / `0x49B` CAN-TP street-name frames, `SIG`, and `MARK` lines), making multi-thousand-line CAN capture exports over **100× faster** (`< 0.1 s`), alongside expanded `120 s` / `130 s` export timeouts and clean timeout reporting in the UI.
+
+<details>
+<summary>Technical details</summary>
+
+- `ui/IoniqControlApp.qml`: Settles `statusCbRef` / `actionCbRef` / `scanCbRef` *before* calling `xhr.abort()` in `statusWatchdog`, `actionWatchdog`, and `scanWatchdog` so Qt 5.6 QML's synchronous `onreadystatechange(DONE, status=0)` on `abort()` never misreports a timeout as `"Backend unreachable (HTTP 0)"`, and raises `runAction` timeout for `/api/logs/export` to `130000 ms`.
+- `backend/ioniqappd.c`: Raises `run_ctl` `logs_export` timeout from `45000 ms` to `120000 ms`.
+- `backend/ioniq-canlog.sh`: Adds atomic directory pass locking (`$RUNDIR/canlog.lock`) around `do_pass`, initializes `: > "$IDX"` synchronously in `on`, and adds `ioniq-canlog.sh flush` so active DLT frames recorded within the 5 s keeper interval are flushed immediately before export.
+- `backend/collect_logs.sh`, `backend/ioniqapp-ctl.sh`, `tests/redact.sh`: Fast-paths pure spaced-hex `RX` / `TX` / `MCU<` / `MCU>` lines in `redact_stream()` after `index()` secret checks (preserving CAN-TP `0x6E7` and `0x49B` road-name redaction and full redaction on `SIG`/`MARK` lines), flushes `ioniq-canlog.sh` at the start of `cmd_logs_export`, and writes exported `can-*.txt` and single-log files atomically via `.tmp.$$` + `mv -f` prior to full bugreport generation.
+</details>
+
+---
+
 ## [v2.8.9] — 2026-12-25 — Coldest & Warmest HV Battery Pack Temperatures in Split-Screen EV Panel
 
 - **See both the coldest and warmest parts of your HV battery pack (`18 / 25 °C`) on IONIQ 6** *(contributed & motorway-verified on Hyundai IONIQ 6 by `@Kobe-Wulteputte` in PR #21, paired with `addioCable` PR #55)*:

@@ -21,8 +21,14 @@ wpa_supplicant: Trying to associate with SSID '$NET'
 ssid=Unsaved Net
 nav road[Secret Oak St]
 vin KM8ABCDEFGH123456 U5YABCDEFGH123456
+12:42:35.2917  TX   0x34  fd ff ff ff ff ff ff ff
+12:42:35.2952  RX   0x131  17 3d 4d 00 10 38 48 00
+12:43:10.0001  TX   0x6e7  10 14 53 65 63 72 65 74
+12:43:10.0002  TX   0x49b  10 14 53 65 63 72 65 74
+12:43:10.0003  MCU> aa 04 00 0b 04 9b 08 10 14 53 65 63 72 65 74
+12:43:39  MARK sync_on KM8ABCDEFGH123456 $PSK
 LOG
-bad="$PSK|$OLD|$HOME_PSK|$(hex MadeUp)|$(hex Older)|$(hex HomePass)|$(hex Testers)|$NET|Unsaved Net|Secret Oak|(KM8|U5Y)ABC"
+bad="$PSK|$OLD|$HOME_PSK|$(hex MadeUp)|$(hex Older)|$(hex HomePass)|$(hex Testers)|$NET|Unsaved Net|Secret Oak|53 65 63 72 65 74|(KM8|U5Y)ABC"
 grep -qiE "$bad" "$tmp/in"
 COLLECT_RW_IQ="$tmp/iq" COLLECT_RW_OM="$tmp/om" COLLECT_RUN_OM="$tmp/run" COLLECT_TMP_DIR="$tmp" \
     sh backend/collect_logs.sh --redact-stdin < "$tmp/in" > "$tmp/out"
@@ -30,4 +36,10 @@ if grep -iE "$bad" "$tmp/out"; then exit 1; fi
 grep -q 'TX len=96 ff5a00604001010100404000405703<HEX-REDACTED>' "$tmp/out"
 grep -q 'psk_len=11 ap_was_running=1' "$tmp/out"
 grep -q 'ip=\[192.168.1.5\]' "$tmp/out"
+grep -q '12:42:35.2917  TX   0x34  fd ff ff ff ff ff ff ff' "$tmp/out"
+grep -q '12:42:35.2952  RX   0x131  17 3d 4d 00 10 38 48 00' "$tmp/out"
+grep -q '12:43:10.0001  TX   0x6e7  <CANTP-ROAD-REDACTED>' "$tmp/out"
+grep -q '12:43:10.0002  TX   0x49b  <CANTP-ROAD-REDACTED>' "$tmp/out"
+grep -q '04 9b <CANTP-ROAD-REDACTED>' "$tmp/out"
+grep -q '12:43:39  MARK sync_on <VIN-REDACTED> <PSK-REDACTED>' "$tmp/out"
 echo "redact: ok"
