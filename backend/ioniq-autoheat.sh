@@ -12,6 +12,8 @@
 #   t_lvl1=10 / t_lvl2=5 / t_lvl3=0   (Global/Driver Low / Med / High outside °C, -25..25)
 #   drv_t1..3 / pas_t1..3 / rl_t1..3 / rr_t1..3  (Independent per-seat Low / Med / High °C)
 #   t_wheel=10               (Steering Wheel ON   below this outside °C, -25..25)
+#   vent_ign=off|driver|door|always  (Front seat cooling on warm ignition; auto = door)
+#   vent_t1=22 / vent_t2=26 / vent_t3=30 (Front seat Vent Low / Med / High °C, 10..40, >= max(drv_t1,pas_t1)+2)
 #
 # Stages the static ioniq-autoheat binary to /run/ioniqapp/TestCrypto ONLY while enabled so
 # /proc/<pid>/exe satisfies micommanager_userspace's D-Bus sender whitelist without colliding with
@@ -78,11 +80,13 @@ AH_PAS="off"
 AH_RL="off"
 AH_RR="off"
 AH_DO="off"
+AH_VENT_IGN="off"
 AH_DRV_T1=10; AH_DRV_T2=5; AH_DRV_T3=0
 AH_PAS_T1=10; AH_PAS_T2=5; AH_PAS_T3=0
 AH_RL_T1=10;  AH_RL_T2=5;  AH_RL_T3=0
 AH_RR_T1=10;  AH_RR_T2=5;  AH_RR_T3=0
 AH_TW=10
+AH_VENT_T1=22; AH_VENT_T2=26; AH_VENT_T3=30
 
 clamp_int() {
     _v=${1:-0}
@@ -93,6 +97,18 @@ clamp_int() {
     esac
     [ "$_v" -lt -25 ] && _v=-25
     [ "$_v" -gt 25 ] && _v=25
+    echo "$_v"
+}
+
+clamp_vent_int() {
+    _v=${1:-22}
+    case "$_v" in
+        -[0-9]|-[0-9][0-9]|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;;
+        +[0-9]|+[0-9][0-9]|+[0-9][0-9][0-9]) _v=${_v#+} ;;
+        *) _v=${2:-22} ;;
+    esac
+    [ "$_v" -lt 10 ] && _v=10
+    [ "$_v" -gt 40 ] && _v=40
     echo "$_v"
 }
 
@@ -118,6 +134,29 @@ norm_do() {
     esac
 }
 
+norm_vent_ign() {
+    case "$(printf '%s' "${1:-off}" | tr 'A-Z' 'a-z')" in
+        driver|drv)    echo "driver" ;;
+        door|auto|occ) echo "door" ;;
+        always|on|1)   echo "always" ;;
+        *)             echo "off" ;;
+    esac
+}
+
+normalize_vent_thresholds() {
+    _fh_max=$AH_DRV_T1
+    [ "$AH_PAS_T1" -gt "$_fh_max" ] && _fh_max=$AH_PAS_T1
+    _vmin=$((_fh_max + 2))
+    [ "$_vmin" -lt 10 ] && _vmin=10
+    [ "$_vmin" -gt 40 ] && _vmin=40
+    [ "$AH_VENT_T1" -lt "$_vmin" ] && AH_VENT_T1=$_vmin
+    [ "$AH_VENT_T1" -gt 40 ] && AH_VENT_T1=40
+    [ "$AH_VENT_T2" -lt "$AH_VENT_T1" ] && AH_VENT_T2=$AH_VENT_T1
+    [ "$AH_VENT_T2" -gt 40 ] && AH_VENT_T2=40
+    [ "$AH_VENT_T3" -lt "$AH_VENT_T2" ] && AH_VENT_T3=$AH_VENT_T2
+    [ "$AH_VENT_T3" -gt 40 ] && AH_VENT_T3=40
+}
+
 _AH_CR=$(printf '\r')
 strip_ws_into() {
     _sw=$1
@@ -132,12 +171,13 @@ strip_ws_into() {
 }
 
 load_conf() {
-    AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"
+    AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"; AH_VENT_IGN="off"
     AH_DRV_T1=10; AH_DRV_T2=5; AH_DRV_T3=0
     AH_PAS_T1=10; AH_PAS_T2=5; AH_PAS_T3=0
     AH_RL_T1=10;  AH_RL_T2=5;  AH_RL_T3=0
     AH_RR_T1=10;  AH_RR_T2=5;  AH_RR_T3=0
     AH_TW=10
+    AH_VENT_T1=22; AH_VENT_T2=26; AH_VENT_T3=30
     _hd1=0; _hd2=0; _hd3=0
     _hp1=0; _hp2=0; _hp3=0
     _hl1=0; _hl2=0; _hl3=0
@@ -188,6 +228,10 @@ load_conf() {
             rr_t2)       AH_RR_T2=$(clamp_int "$_v" 5);   _hr2=1 ;;
             rr_t3)       AH_RR_T3=$(clamp_int "$_v" 0);   _hr3=1 ;;
             t_wheel)     AH_TW=$(clamp_int "$_v" 10) ;;
+            vent_ign)    AH_VENT_IGN=$(norm_vent_ign "$_v") ;;
+            vent_t1)     AH_VENT_T1=$(clamp_vent_int "$_v" 22) ;;
+            vent_t2)     AH_VENT_T2=$(clamp_vent_int "$_v" 26) ;;
+            vent_t3)     AH_VENT_T3=$(clamp_vent_int "$_v" 30) ;;
         esac
     done < "$CONF"
     [ "$AH_DRV_T2" -gt "$AH_DRV_T1" ] && AH_DRV_T2=$AH_DRV_T1
@@ -198,11 +242,13 @@ load_conf() {
     [ "$AH_RL_T3"  -gt "$AH_RL_T2" ]  && AH_RL_T3=$AH_RL_T2
     [ "$AH_RR_T2"  -gt "$AH_RR_T1" ]  && AH_RR_T2=$AH_RR_T1
     [ "$AH_RR_T3"  -gt "$AH_RR_T2" ]  && AH_RR_T3=$AH_RR_T2
+    normalize_vent_thresholds
     return 0
 }
 
 save_conf() {
     mkdir -p "$BASE" 2>/dev/null || true
+    normalize_vent_thresholds
     _tmp="$CONF.tmp.$$"
     cat > "$_tmp" <<EOF
 drv=$AH_DRV
@@ -227,6 +273,10 @@ rr_t1=$AH_RR_T1
 rr_t2=$AH_RR_T2
 rr_t3=$AH_RR_T3
 t_wheel=$AH_TW
+vent_ign=$AH_VENT_IGN
+vent_t1=$AH_VENT_T1
+vent_t2=$AH_VENT_T2
+vent_t3=$AH_VENT_T3
 EOF
     chmod 644 "$_tmp" 2>/dev/null || true
     smack_open "$_tmp"
@@ -238,7 +288,7 @@ EOF
 any_enabled() {
     [ "$AH_DRV" != "off" ] || [ "$AH_WHEEL" != "off" ] || \
     [ "$AH_PAS" != "off" ] || [ "$AH_RL" != "off" ] || [ "$AH_RR" != "off" ] || \
-    [ "$AH_DO" != "off" ]
+    [ "$AH_DO" != "off" ] || [ "$AH_VENT_IGN" != "off" ]
 }
 
 is_running() {
@@ -328,7 +378,7 @@ apply_tokens() {
                     _pv=${_tok#preset?}
                     case "$(printf '%s' "$_pv" | tr 'A-Z' 'a-z')" in
                         off)
-                            AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"
+                            AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"; AH_VENT_IGN="off"
                             _changed=1 ;;
                         driver)
                             AH_DRV="auto"; AH_WHEEL="auto"; AH_PAS="off"; AH_RL="off"; AH_RR="off"
@@ -455,6 +505,31 @@ apply_tokens() {
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
                             AH_TW=$(clamp_int "$_v" "$AH_TW")
                             _changed=1 ;;
+                        vent_ign)
+                            case "$(printf '%s' "$_v" | tr 'A-Z' 'a-z')" in
+                                off|0|driver|drv|door|auto|occ|always|on|1)
+                                    AH_VENT_IGN=$(norm_vent_ign "$_v")
+                                    _changed=1 ;;
+                                *) return 1 ;;
+                            esac ;;
+                        vent_t1)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_VENT_T1=$(clamp_vent_int "$_v" "$AH_VENT_T1")
+                            [ "$AH_VENT_T2" -lt "$AH_VENT_T1" ] && AH_VENT_T2=$AH_VENT_T1
+                            [ "$AH_VENT_T3" -lt "$AH_VENT_T2" ] && AH_VENT_T3=$AH_VENT_T2
+                            _changed=1 ;;
+                        vent_t2)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_VENT_T2=$(clamp_vent_int "$_v" "$AH_VENT_T2")
+                            [ "$AH_VENT_T1" -gt "$AH_VENT_T2" ] && AH_VENT_T1=$AH_VENT_T2
+                            [ "$AH_VENT_T3" -lt "$AH_VENT_T2" ] && AH_VENT_T3=$AH_VENT_T2
+                            _changed=1 ;;
+                        vent_t3)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_VENT_T3=$(clamp_vent_int "$_v" "$AH_VENT_T3")
+                            [ "$AH_VENT_T2" -gt "$AH_VENT_T3" ] && AH_VENT_T2=$AH_VENT_T3
+                            [ "$AH_VENT_T1" -gt "$AH_VENT_T2" ] && AH_VENT_T1=$AH_VENT_T2
+                            _changed=1 ;;
                         *)
                             return 1 ;;
                     esac
@@ -466,6 +541,7 @@ apply_tokens() {
         IFS=$OIFS
     done
     [ "$_changed" = "1" ] || return 1
+    normalize_vent_thresholds
     save_conf || return 1
     sync 2>/dev/null || true
     start_or_reload_watcher || true
@@ -475,28 +551,28 @@ apply_tokens() {
 case "${1:-get}" in
     get|state)
         load_conf
-        printf 'drv=%s\nwheel=%s\npas=%s\nrl=%s\nrr=%s\ndriver_only=%s\nt_lvl1=%d\nt_lvl2=%d\nt_lvl3=%d\ndrv_t1=%d\ndrv_t2=%d\ndrv_t3=%d\npas_t1=%d\npas_t2=%d\npas_t3=%d\nrl_t1=%d\nrl_t2=%d\nrl_t3=%d\nrr_t1=%d\nrr_t2=%d\nrr_t3=%d\nt_wheel=%d\n' \
+        printf 'drv=%s\nwheel=%s\npas=%s\nrl=%s\nrr=%s\ndriver_only=%s\nt_lvl1=%d\nt_lvl2=%d\nt_lvl3=%d\ndrv_t1=%d\ndrv_t2=%d\ndrv_t3=%d\npas_t1=%d\npas_t2=%d\npas_t3=%d\nrl_t1=%d\nrl_t2=%d\nrl_t3=%d\nrr_t1=%d\nrr_t2=%d\nrr_t3=%d\nt_wheel=%d\nvent_ign=%s\nvent_t1=%d\nvent_t2=%d\nvent_t3=%d\n' \
             "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" \
             "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
             "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
             "$AH_PAS_T1" "$AH_PAS_T2" "$AH_PAS_T3" \
             "$AH_RL_T1" "$AH_RL_T2" "$AH_RL_T3" \
             "$AH_RR_T1" "$AH_RR_T2" "$AH_RR_T3" \
-            "$AH_TW"
+            "$AH_TW" "$AH_VENT_IGN" "$AH_VENT_T1" "$AH_VENT_T2" "$AH_VENT_T3"
         ;;
     json)
         load_conf
         _en=false; any_enabled && _en=true
         _w=false; is_running && _w=true
         _le=$(get_last_event)
-        printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"drv_t1":%d,"drv_t2":%d,"drv_t3":%d,"pas_t1":%d,"pas_t2":%d,"pas_t3":%d,"rl_t1":%d,"rl_t2":%d,"rl_t3":%d,"rr_t1":%d,"rr_t2":%d,"rr_t3":%d,"t_wheel":%d,"last_event":"%s"}\n' \
+        printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"drv_t1":%d,"drv_t2":%d,"drv_t3":%d,"pas_t1":%d,"pas_t2":%d,"pas_t3":%d,"rl_t1":%d,"rl_t2":%d,"rl_t3":%d,"rr_t1":%d,"rr_t2":%d,"rr_t3":%d,"t_wheel":%d,"vent_ign":"%s","vent_t1":%d,"vent_t2":%d,"vent_t3":%d,"last_event":"%s"}\n' \
             "$_en" "$_w" "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" \
             "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
             "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
             "$AH_PAS_T1" "$AH_PAS_T2" "$AH_PAS_T3" \
             "$AH_RL_T1" "$AH_RL_T2" "$AH_RL_T3" \
             "$AH_RR_T1" "$AH_RR_T2" "$AH_RR_T3" \
-            "$AH_TW" "$(jesc "$_le")"
+            "$AH_TW" "$AH_VENT_IGN" "$AH_VENT_T1" "$AH_VENT_T2" "$AH_VENT_T3" "$(jesc "$_le")"
         ;;
     set)
         shift

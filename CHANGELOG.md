@@ -4,6 +4,30 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.18] — 2026-12-26 — 24-Hour Instant Bluelink Climatization Timer (`#24`), Unified Temperature-Based Seat Heating & Cooling (`#24`), and App-Wide Tap-Any-Line Option Guide (`#24`)
+
+- **24-hour Bluelink Climatization Time (`15 min – 24 h`) with smart steps, wrap-around & instant `0 ms` buttons (`#24`, feedback by `@MMMZZZZ`):**
+  - Increased the maximum Bluelink remote climatization limit from `45 min` to **`24 hours`** (`1440 min`), stepping cleanly by **15 min** up to `1.5 h`, **30 min** up to `5 h`, **1 h** up to `12 h`, and **3 h** up to `24 h` — with wrap-around in both directions (`24 h` ↔ `15 min`), while maintaining the automatic HV battery `≥ 20%` and locked-door safety cutoffs on every cycle.
+  - Tapping **`−`** or **`+`** on **Min** or **Max** now updates the displayed duration **instantly (`0 ms`)** with zero modal delay and saves silently in the background (`1.2 s` debounce).
+  - *Tip:* To run for a fixed time without stopping early when the cabin settles, simply set **`Min = Max = your desired time`** (for example `2 h / 2 h`).
+- **Unified temperature-dependent Seat Heating & Cooling across Ignition and Bluelink (`#24`, feedback by `@MMMZZZZ`):**
+  - Added **`Seat Cool`** outside-temperature thresholds (`≥ Low / Med / High °C`, plus optional Ignition Seat Cooling `Off / Driver / Door / Both`) under **`Climate → Ignition & °C`**, automatically clamped above your cold seat-heating thresholds (`≥ Heat Low + 2 °C`) so heating and cooling can never overlap or conflict.
+  - Added **`Auto °C`** to both **`Front Seat Heating (Cold)`** and **`Front Seat Ventilation (Summer)`** under **`Bluelink Climate`**: both read live outside temperature from CAN (`0x31C` / `0x226`) and reuse the exact same temperature thresholds from **`Ignition & °C`** (plus Steering Wheel heat when `Wheel = Auto`) — zero duplicated settings, and both can stay on **`Auto °C`** year-round.
+- **App-wide tap-any-line detailed Option Guide & clearer Summer Vent-Only descriptions (`#24`, feedback by `@MMMZZZZ`):**
+  - Tapping any setting name/description across **`CarPlay & SSH`**, **`Climate`**, **`Vehicle & Controls`**, and **`Settings`** now opens a detailed **Setting & Options Guide** in the right-hand panel explaining every choice in plain language (including exact **`Off` / `Smart` / `Always`** behavior for **Summer Vent-Only Mode**).
+- **Privacy & CarPlay Auto-Dock polish:**
+  - Selecting **`Auto`** for CarPlay Dock Position now immediately writes viewport-aware `0` (`Bottom` in `1920×720` Full-Screen, `Side` in `1280×720` Split-Screen), and `collect_logs.sh` now redacts separator-free 12-hex-digit Bluetooth addresses (`RemBdAddr`).
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-rclimate.sh`, `backend/ioniqapp-ctl.sh`, `tests/rclimate.sh`: Expands `min_min` / `max_min` to `5..1440` with `derived_extend_cycles = (RC_MAX_MIN - 1) / 15` (`0..95` cycles, guarded by `hv_soc_ok >= 20%` and `DOOR_OPEN == 0 && CAR_UNLOCKED == 0`); adds `seats_heat=auto` and `seats_vent=auto` reading `$BASE/autoheat.conf` and `ioniq-autoheat.sh probe` (`0x31C`/`0x226`), emitting split Driver/Passenger `0x04A2` nibbles (`(drv<<4)|pas`) plus `0x04CA` (`127 -> 63`) steering-wheel pulse when `wheel=auto` and `temp_c < t_wheel`.
+- `backend/ioniq-autoheat.c`, `backend/ioniq-autoheat.sh`: Adds `VentIgnMode` (`off|driver|door|always`) and `vent_t1..3` (`22/26/30 °C`, clamped `max(10, max(drv_t1, pas_t1) + 2)..40`), `seat_vent_steps()`, `desired_vent_can_state()` (`0x04A2` states `3..5` with CAN readback ACK retry), and `--selftest` coverage.
+- `ui/IoniqControlApp.qml`, `ui/lang_{de,fr,it,sv,tr}.js`: Implements 23-step `rcDurationSteps` (`15..1440`) with wrap-around and non-blocking `1200 ms` debounced `flushRcDuration()`, `Seat Cool` threshold scope & `Auto °C` Bluelink modes, and app-wide `helpTopic` / `HelpDetailPanel` right-pane option inspector passing `scripts/check_i18n.py` across all 6 languages (`de`, `en`, `fr`, `it`, `sv`, `tr`).
+</details>
+
+---
+
 ## [v2.8.17] — 2026-12-25 — Reliable Auto-Heat Watcher & Passenger Door Tracking (`#20`), Auto-Open CarPlay / Android Auto on Boot (`#20`), Dedicated Climate Menu with Summer Vent-Only & Seat Ventilation (`#24`), and Full Square Corners (`addioCable#68`)
 
 - **Fixed Auto-Heat stopping after lock/unlock or ~45 seconds after boot (`#20`, reported by `@blfarkas`):**

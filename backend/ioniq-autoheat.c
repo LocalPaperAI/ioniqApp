@@ -85,10 +85,18 @@ typedef enum {
     MODE_SOLO   = 4  /* Driver Only HVAC: ON when solo, OFF when passenger/rear door boards */
 } ZoneMode;
 
+typedef enum {
+    VENT_OFF    = 0,
+    VENT_DRIVER = 1, /* Front Driver seat on warm ignition */
+    VENT_DOOR   = 2, /* Front Driver + occupied Front Passenger (including mid-trip boarding) */
+    VENT_ALWAYS = 3  /* Both Front Driver and Front Passenger on warm ignition */
+} VentIgnMode;
+
 typedef struct {
     ZoneMode seat_mode[NUM_SEATS];
     ZoneMode wheel_mode;
     ZoneMode driver_only_mode;
+    VentIgnMode vent_ign;
     int t_lvl1;              /* Global/Driver Low  when temp_c < t_lvl1 (default 10 C) */
     int t_lvl2;              /* Global/Driver Med  when temp_c < t_lvl2 (default  5 C) */
     int t_lvl3;              /* Global/Driver High when temp_c < t_lvl3 (default  0 C) */
@@ -96,6 +104,9 @@ typedef struct {
     int seat_t2[NUM_SEATS];  /* Per-seat Med  threshold (< seat_t2[z], default  5 C) */
     int seat_t3[NUM_SEATS];  /* Per-seat High threshold (< seat_t3[z], default  0 C) */
     int t_wheel;             /* Steering wheel ON when temp_c < t_wheel (default 10 C) */
+    int vent_t1;             /* Front seat Vent Low  when temp_c >= vent_t1 (default 22 C) */
+    int vent_t2;             /* Front seat Vent Med  when temp_c >= vent_t2 (default 26 C) */
+    int vent_t3;             /* Front seat Vent High when temp_c >= vent_t3 (default 30 C) */
 } AutoHeatConfig;
 
 typedef struct {
@@ -300,10 +311,14 @@ static void config_init_defaults(AutoHeatConfig *cfg) {
     }
     cfg->wheel_mode = MODE_OFF;
     cfg->driver_only_mode = MODE_OFF;
+    cfg->vent_ign = VENT_OFF;
     cfg->t_lvl1 = 10;
     cfg->t_lvl2 = 5;
     cfg->t_lvl3 = 0;
     cfg->t_wheel = 10;
+    cfg->vent_t1 = 22;
+    cfg->vent_t2 = 26;
+    cfg->vent_t3 = 30;
 }
 
 static int clamp_temp(int v) {
@@ -312,10 +327,17 @@ static int clamp_temp(int v) {
     return v;
 }
 
+static int clamp_vent_temp(int v) {
+    if (v < 10) return 10;
+    if (v > 40) return 40;
+    return v;
+}
+
 static void config_normalize(AutoHeatConfig *cfg) {
     if (cfg->seat_mode[ZONE_DRV] != MODE_AUTO) cfg->seat_mode[ZONE_DRV] = MODE_OFF;
     if (cfg->wheel_mode != MODE_AUTO) cfg->wheel_mode = MODE_OFF;
     if (cfg->driver_only_mode != MODE_SOLO) cfg->driver_only_mode = MODE_OFF;
+    if (cfg->vent_ign < VENT_OFF || cfg->vent_ign > VENT_ALWAYS) cfg->vent_ign = VENT_OFF;
     for (int i = ZONE_PAS; i < NUM_SEATS; i++) {
         if (cfg->seat_mode[i] != MODE_DOOR && cfg->seat_mode[i] != MODE_ALWAYS) {
             cfg->seat_mode[i] = MODE_OFF;
@@ -332,6 +354,18 @@ static void config_normalize(AutoHeatConfig *cfg) {
     cfg->t_lvl2 = cfg->seat_t2[ZONE_DRV];
     cfg->t_lvl3 = cfg->seat_t3[ZONE_DRV];
     cfg->t_wheel = clamp_temp(cfg->t_wheel);
+
+    int front_heat_max = (cfg->seat_t1[ZONE_DRV] > cfg->seat_t1[ZONE_PAS])
+                       ? cfg->seat_t1[ZONE_DRV] : cfg->seat_t1[ZONE_PAS];
+    int min_vt1 = front_heat_max + 2;
+    if (min_vt1 < 10) min_vt1 = 10;
+    if (min_vt1 > 40) min_vt1 = 40;
+    cfg->vent_t1 = clamp_vent_temp(cfg->vent_t1);
+    if (cfg->vent_t1 < min_vt1) cfg->vent_t1 = min_vt1;
+    cfg->vent_t2 = clamp_vent_temp(cfg->vent_t2);
+    if (cfg->vent_t2 < cfg->vent_t1) cfg->vent_t2 = cfg->vent_t1;
+    cfg->vent_t3 = clamp_vent_temp(cfg->vent_t3);
+    if (cfg->vent_t3 < cfg->vent_t2) cfg->vent_t3 = cfg->vent_t2;
 }
 
 static ZoneMode parse_mode_str(const char *s, int allow_door_always) {
@@ -361,6 +395,23 @@ static const char *mode_to_str(ZoneMode m) {
         case MODE_DOOR:   return "door";
         case MODE_ALWAYS: return "always";
         case MODE_SOLO:   return "solo";
+        default:          return "off";
+    }
+}
+
+static VentIgnMode parse_vent_ign_str(const char *s) {
+    if (!s) return VENT_OFF;
+    if (strcasecmp(s, "driver") == 0 || strcasecmp(s, "drv") == 0) return VENT_DRIVER;
+    if (strcasecmp(s, "door") == 0 || strcasecmp(s, "auto") == 0 || strcasecmp(s, "occ") == 0) return VENT_DOOR;
+    if (strcasecmp(s, "always") == 0 || strcasecmp(s, "on") == 0 || strcmp(s, "1") == 0) return VENT_ALWAYS;
+    return VENT_OFF;
+}
+
+static const char *vent_ign_to_str(VentIgnMode m) {
+    switch (m) {
+        case VENT_DRIVER: return "driver";
+        case VENT_DOOR:   return "door";
+        case VENT_ALWAYS: return "always";
         default:          return "off";
     }
 }
@@ -424,7 +475,11 @@ static void config_parse_text(AutoHeatConfig *cfg, const char *text) {
                 else if (strcmp(k, "rr_t1") == 0)    { cfg->seat_t1[ZONE_RR] = atoi(v);  has_t1[ZONE_RR] = 1; }
                 else if (strcmp(k, "rr_t2") == 0)    { cfg->seat_t2[ZONE_RR] = atoi(v);  has_t2[ZONE_RR] = 1; }
                 else if (strcmp(k, "rr_t3") == 0)    { cfg->seat_t3[ZONE_RR] = atoi(v);  has_t3[ZONE_RR] = 1; }
-                else if (strcmp(k, "t_wheel") == 0) cfg->t_wheel = atoi(v);
+                else if (strcmp(k, "t_wheel") == 0)  cfg->t_wheel = atoi(v);
+                else if (strcmp(k, "vent_ign") == 0) cfg->vent_ign = parse_vent_ign_str(v);
+                else if (strcmp(k, "vent_t1") == 0)  cfg->vent_t1 = atoi(v);
+                else if (strcmp(k, "vent_t2") == 0)  cfg->vent_t2 = atoi(v);
+                else if (strcmp(k, "vent_t3") == 0)  cfg->vent_t3 = atoi(v);
             }
         }
         if (!nl) break;
@@ -458,6 +513,7 @@ static int config_any_heater_enabled(const AutoHeatConfig *cfg) {
 
 static int config_any_enabled(const AutoHeatConfig *cfg) {
     if (cfg->driver_only_mode != MODE_OFF) return 1;
+    if (cfg->vent_ign != VENT_OFF) return 1;
     return config_any_heater_enabled(cfg);
 }
 
@@ -511,9 +567,31 @@ static uint8_t seat_target_can_state(int desired_lvl, uint8_t opt) {
     return 8;
 }
 
+static int seat_vent_steps(uint8_t opt) {
+    switch (opt & 0x07) {
+        case 3:
+        case 4:
+        case 6:
+            return 3; /* 3-step ventilation (Low=3, Med=4, High=5) */
+        case 5:
+            return 2; /* 2-step ventilation (Low=3, High=5; state 4 does not exist) */
+        default:
+            return 0; /* 0=none/unseen, 1/2=heat-only, 7=invalid */
+    }
+}
+
+static uint8_t desired_vent_can_state(double temp_c, const AutoHeatConfig *cfg, int seat_seen, uint8_t opt) {
+    if (temp_c < (double)cfg->vent_t1) return 0;
+    if (seat_seen && seat_vent_steps(opt) == 0) return 0;
+    int steps = seat_seen ? seat_vent_steps(opt) : 3;
+    if (temp_c >= (double)cfg->vent_t3) return 5;
+    if (temp_c >= (double)cfg->vent_t2) return (steps == 2) ? 5 : 4;
+    return 3;
+}
+
 static int build_seat_4a2_frames(int zone, uint8_t can_state, uint8_t press_out[11], uint8_t rel_out[11]) {
     if (zone < 0 || zone >= NUM_SEATS) return -1;
-    if (can_state < 6 || can_state > 8) return -1;
+    if (can_state < 3 || can_state > 8) return -1;
 
     memset(press_out, 0xFF, 11);
     press_out[0] = 0x04;
@@ -1613,6 +1691,13 @@ static int snapshot_has_wanted_frames(const CanSnapshot *snap, const AutoHeatCon
     for (int z = 0; z < NUM_SEATS; z++) {
         if (cfg_opt->seat_mode[z] != MODE_OFF && !snap->seat_seen[z]) return 0;
     }
+    if (cfg_opt->vent_ign != VENT_OFF) {
+        if (!snap->seat_seen[ZONE_DRV]) return 0;
+        if ((cfg_opt->vent_ign == VENT_DOOR || cfg_opt->vent_ign == VENT_ALWAYS) &&
+            !snap->seat_seen[ZONE_PAS]) {
+            return 0;
+        }
+    }
     if (cfg_opt->wheel_mode != MODE_OFF && !snap->wheel_seen) return 0;
     if (cfg_opt->driver_only_mode != MODE_OFF && !(snap->has_383 && snap->has_384)) return 0;
     return 1;
@@ -1743,7 +1828,8 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
     }
 
     int heaters_cfg = config_any_heater_enabled(cfg);
-    if (!snap.has_temp && (heaters_cfg || cfg->driver_only_mode == MODE_OFF)) {
+    int thermal_cfg = heaters_cfg || (cfg->vent_ign != VENT_OFF);
+    if (!snap.has_temp && (thermal_cfg || cfg->driver_only_mode == MODE_OFF)) {
         if (cfg->driver_only_mode == MODE_OFF || !snap.hvac_seen) {
             snprintf(summary_out, summary_cap, "skip:no_outside_temp");
             log_msg("SKIP [%s]: no valid outside temperature on 0x31C/0x226 (frames=%d)", reason, snap.frames_total);
@@ -1751,7 +1837,7 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
             dbus_conn_close(&local_bus);
             return 0;
         }
-        log_msg("WARN [%s]: no outside temp on 0x31C/0x226 (frames=%d) -> skipping heaters, evaluating Driver Only",
+        log_msg("WARN [%s]: no outside temp on 0x31C/0x226 (frames=%d) -> skipping heaters/vent, evaluating Driver Only",
                 reason, snap.frames_total);
     }
 
@@ -1771,6 +1857,8 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
     int want_wheel = (snap.has_temp && cfg->wheel_mode == MODE_AUTO && !(*wheel_done) &&
                       snap.temp_c < (double)cfg->t_wheel) ? 1 : 0;
     int any_heat_wanted = want_wheel;
+    int any_vent_wanted = 0;
+    int heat_wanted_zone[NUM_SEATS] = {0, 0, 0, 0};
 
     uint8_t target_seat_state[NUM_SEATS] = {0, 0, 0, 0};
     int seat_sent[NUM_SEATS] = {0, 0, 0, 0};
@@ -1799,10 +1887,13 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
             if (z_lvl <= 0) {
                 log_msg("ZONE %s [%s]: temp=%.1f C >= %d C threshold -> keeping off",
                         kZoneShort[z], reason, snap.temp_c, cfg->seat_t1[z]);
-                zone_done[z] = 1;
+                if (!((z == ZONE_DRV || z == ZONE_PAS) && cfg->vent_ign != VENT_OFF)) {
+                    zone_done[z] = 1;
+                }
                 continue;
             }
             any_heat_wanted = 1;
+            heat_wanted_zone[z] = 1;
             if (!snap.seat_seen[z]) {
                 log_msg("ZONE %s [%s]: SHVU frame not present on CAN -> skipped", kZoneShort[z], reason);
                 zone_done[z] = 1;
@@ -1843,6 +1934,69 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
                             snap.seat_opt[z], tgt, disp_lvl);
                 } else {
                     log_msg("WARN %s [%s]: SetCANMicomRecv 0x04A2 failed (%d/%d)", kZoneShort[z], reason, rc1, rc2);
+                }
+            }
+        }
+
+        if (cfg->vent_ign != VENT_OFF) {
+            for (int z = ZONE_DRV; z <= ZONE_PAS; z++) {
+                if (heat_wanted_zone[z] || zone_done[z]) continue;
+
+                if (z == ZONE_PAS) {
+                    if (cfg->vent_ign == VENT_DRIVER) continue;
+                    if (cfg->vent_ign == VENT_DOOR && !(is_manual_test || zone_is_occupied(dt, &snap, z, now))) {
+                        log_msg("ZONE %s [%s]: unoccupied (no door/SBR for this trip) -> keeping vent off",
+                                kZoneShort[z], reason);
+                        continue;
+                    }
+                }
+
+                if (snap.temp_c < (double)cfg->vent_t1) {
+                    log_msg("ZONE %s [%s]: temp=%.1f C < %d C vent threshold -> keeping vent off",
+                            kZoneShort[z], reason, snap.temp_c, cfg->vent_t1);
+                    zone_done[z] = 1;
+                    continue;
+                }
+                any_vent_wanted = 1;
+                uint8_t vst = desired_vent_can_state(snap.temp_c, cfg, snap.seat_seen[z], snap.seat_opt[z]);
+                if (vst < 3 || vst > 5) {
+                    log_msg("ZONE %s [%s]: seat option %u has no ventilation -> skipped",
+                            kZoneShort[z], reason, snap.seat_opt[z]);
+                    zone_done[z] = 1;
+                    continue;
+                }
+                if (snap.seat_seen[z] && snap.seat_state[z] != 2) {
+                    log_msg("ZONE %s [%s]: already active (state=%u != 2) -> preserving existing state",
+                            kZoneShort[z], reason, snap.seat_state[z]);
+                    zone_done[z] = 1;
+                    continue;
+                }
+
+                uint8_t f_press[11], f_rel[11];
+                if (build_seat_4a2_frames(z, vst, f_press, f_rel) == 0) {
+                    int rc1 = 0, rc2 = 0;
+                    if (!mock) {
+                        rc1 = micom_send_can_11(bus, f_press);
+                        sleep_ms(120);
+                        rc2 = micom_send_can_11(bus, f_rel);
+                        sleep_ms(200);
+                    }
+                    if (rc1 == 0 && rc2 == 0) {
+                        target_seat_state[z] = vst;
+                        seat_sent[z] = 1;
+                        zone_done[z] = 1;
+                        int vsteps = snap.seat_seen[z] ? seat_vent_steps(snap.seat_opt[z]) : 3;
+                        int disp_vlvl = (vst == 3) ? 1 : ((vst == 4) ? 2 : (vsteps == 2 ? 2 : 3));
+                        apos += (size_t)snprintf(actions + apos, sizeof(actions) - apos, "%s%s:V%d",
+                                                 apos > 0 ? ", " : "", kZoneShort[z], disp_vlvl);
+                        log_msg("TX %s [%s]: temp=%.1f C (V=%d/%d/%d) opt=%u -> 0x04A2 state=%u (V%d) OK",
+                                kZoneShort[z], reason, snap.temp_c,
+                                cfg->vent_t1, cfg->vent_t2, cfg->vent_t3,
+                                snap.seat_opt[z], vst, disp_vlvl);
+                    } else {
+                        log_msg("WARN %s [%s]: SetCANMicomRecv 0x04A2 vent failed (%d/%d)",
+                                kZoneShort[z], reason, rc1, rc2);
+                    }
                 }
             }
         }
@@ -1989,9 +2143,15 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
         } else {
             snprintf(summary_out, summary_cap, "%s", actions);
         }
-    } else if (snap.has_temp && !any_heat_wanted && heaters_cfg) {
-        snprintf(summary_out, summary_cap, "%.1f C: warm (off)", snap.temp_c);
-        log_msg("SKIP [%s]: temp=%.1f C >= enabled thresholds (no heating needed)", reason, snap.temp_c);
+    } else if (snap.has_temp && !any_heat_wanted && !any_vent_wanted && thermal_cfg) {
+        if (heaters_cfg && cfg->vent_ign != VENT_OFF) {
+            snprintf(summary_out, summary_cap, "%.1f C: neutral (off)", snap.temp_c);
+        } else if (cfg->vent_ign != VENT_OFF) {
+            snprintf(summary_out, summary_cap, "%.1f C: cool (off)", snap.temp_c);
+        } else {
+            snprintf(summary_out, summary_cap, "%.1f C: warm (off)", snap.temp_c);
+        }
+        log_msg("SKIP [%s]: temp=%.1f C outside enabled thresholds (no seat heat/vent needed)", reason, snap.temp_c);
     } else if (snap.has_temp) {
         snprintf(summary_out, summary_cap, "%.1f C: no change", snap.temp_c);
     } else {
@@ -2111,13 +2271,15 @@ static int cmd_watch(void) {
 
     char pgf[PATH_MAX];
     write_pidfile(pgf, sizeof(pgf));
-    log_msg("==== autoheat watcher started (pid=%d drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] drv_only=%s) ====",
+    log_msg("==== autoheat watcher started (pid=%d drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] vent_ign=%s[%d/%d/%d] drv_only=%s) ====",
             (int)getpid(),
             mode_to_str(cfg.seat_mode[ZONE_DRV]), cfg.seat_t1[ZONE_DRV], cfg.seat_t2[ZONE_DRV], cfg.seat_t3[ZONE_DRV],
             mode_to_str(cfg.seat_mode[ZONE_PAS]), cfg.seat_t1[ZONE_PAS], cfg.seat_t2[ZONE_PAS], cfg.seat_t3[ZONE_PAS],
             mode_to_str(cfg.seat_mode[ZONE_RL]),  cfg.seat_t1[ZONE_RL],  cfg.seat_t2[ZONE_RL],  cfg.seat_t3[ZONE_RL],
             mode_to_str(cfg.seat_mode[ZONE_RR]),  cfg.seat_t1[ZONE_RR],  cfg.seat_t2[ZONE_RR],  cfg.seat_t3[ZONE_RR],
-            mode_to_str(cfg.wheel_mode), cfg.t_wheel, mode_to_str(cfg.driver_only_mode));
+            mode_to_str(cfg.wheel_mode), cfg.t_wheel,
+            vent_ign_to_str(cfg.vent_ign), cfg.vent_t1, cfg.vent_t2, cfg.vent_t3,
+            mode_to_str(cfg.driver_only_mode));
 
     if (is_mock_mode()) {
         DoorTracker mdt;
@@ -2163,12 +2325,14 @@ static int cmd_watch(void) {
         if (g_reload_flag) {
             g_reload_flag = 0;
             config_load(&cfg);
-            log_msg("reloaded autoheat.conf (drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] drv_only=%s)",
+            log_msg("reloaded autoheat.conf (drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] vent_ign=%s[%d/%d/%d] drv_only=%s)",
                     mode_to_str(cfg.seat_mode[ZONE_DRV]), cfg.seat_t1[ZONE_DRV], cfg.seat_t2[ZONE_DRV], cfg.seat_t3[ZONE_DRV],
                     mode_to_str(cfg.seat_mode[ZONE_PAS]), cfg.seat_t1[ZONE_PAS], cfg.seat_t2[ZONE_PAS], cfg.seat_t3[ZONE_PAS],
                     mode_to_str(cfg.seat_mode[ZONE_RL]),  cfg.seat_t1[ZONE_RL],  cfg.seat_t2[ZONE_RL],  cfg.seat_t3[ZONE_RL],
                     mode_to_str(cfg.seat_mode[ZONE_RR]),  cfg.seat_t1[ZONE_RR],  cfg.seat_t2[ZONE_RR],  cfg.seat_t3[ZONE_RR],
-                    mode_to_str(cfg.wheel_mode), cfg.t_wheel, mode_to_str(cfg.driver_only_mode));
+                    mode_to_str(cfg.wheel_mode), cfg.t_wheel,
+                    vent_ign_to_str(cfg.vent_ign), cfg.vent_t1, cfg.vent_t2, cfg.vent_t3,
+                    mode_to_str(cfg.driver_only_mode));
             if (!config_any_enabled(&cfg)) break;
         }
 
@@ -2299,6 +2463,9 @@ static int cmd_watch(void) {
                                             if (cfg.seat_mode[z] == MODE_DOOR && !zone_done[z]) {
                                                 need_board_eval = 1;
                                             }
+                                            if (z == ZONE_PAS && cfg.vent_ign == VENT_DOOR && !zone_done[ZONE_PAS]) {
+                                                need_board_eval = 1;
+                                            }
                                             if (cfg.driver_only_mode == MODE_SOLO && drv_only_state != 2) {
                                                 need_board_eval = 1;
                                             }
@@ -2398,6 +2565,30 @@ static int run_selftest(void) {
     config_parse_text(&cfg, "driver_only=solo\n");
     CHECK(config_any_enabled(&cfg) == 1 && config_any_heater_enabled(&cfg) == 0, "driver_only standalone enable");
 
+    /* Warm seat-ventilation config, non-overlapping vent_t1 >= max(drv_t1, pas_t1) + 2 clamping, & desired_vent_can_state */
+    config_parse_text(&cfg, "vent_ign=auto\n");
+    CHECK(cfg.vent_ign == VENT_DOOR, "vent_ign=auto alias for door");
+    CHECK(cfg.vent_t1 == 22 && cfg.vent_t2 == 26 && cfg.vent_t3 == 30, "vent_t1..3 defaults 22/26/30");
+    CHECK(config_any_enabled(&cfg) == 1 && config_any_heater_enabled(&cfg) == 0, "vent_ign standalone enable");
+
+    config_parse_text(&cfg, "vent_ign=driver\ndrv_t1=25\npas_t1=12\nvent_t1=22\nvent_t2=26\nvent_t3=30\n");
+    CHECK(cfg.vent_ign == VENT_DRIVER, "vent_ign=driver");
+    CHECK(cfg.vent_t1 == 27 && cfg.vent_t2 == 27 && cfg.vent_t3 == 30, "vent_t1 clamped >= drv_t1(25)+2=27 and vent_t2>=vent_t1");
+
+    config_parse_text(&cfg, "vent_ign=always\ndrv_t1=10\npas_t1=24\nvent_t1=20\nvent_t2=22\nvent_t3=25\n");
+    CHECK(cfg.vent_ign == VENT_ALWAYS, "vent_ign=always");
+    CHECK(cfg.vent_t1 == 26 && cfg.vent_t2 == 26 && cfg.vent_t3 == 26, "vent_t1..3 clamped >= pas_t1(24)+2=26");
+
+    config_parse_text(&cfg, "vent_ign=door\nvent_t1=22\nvent_t2=26\nvent_t3=30\n");
+    CHECK(desired_vent_can_state(21.5, &cfg, 1, 6) == 0, "21.5 C < vent_t1 -> 0");
+    CHECK(desired_vent_can_state(22.0, &cfg, 1, 6) == 3, "22.0 C -> Vent Low (3)");
+    CHECK(desired_vent_can_state(26.0, &cfg, 1, 6) == 4, "26.0 C -> Vent Med (4)");
+    CHECK(desired_vent_can_state(30.0, &cfg, 1, 6) == 5, "30.0 C -> Vent High (5)");
+    CHECK(desired_vent_can_state(27.0, &cfg, 1, 5) == 5, "2-step vent opt=5 maps Med to High (5)");
+    CHECK(desired_vent_can_state(27.0, &cfg, 0, 0) == 4, "unseen seat_seen=0 treats opt=0 as 3-step (4)");
+    CHECK(desired_vent_can_state(32.0, &cfg, 1, 2) == 0, "heat-only opt=2 rejected for ventilation");
+    CHECK(desired_vent_can_state(32.0, &cfg, 1, 1) == 0, "heat-only opt=1 rejected for ventilation");
+
     config_parse_text(&cfg, "drv=auto\nt_lvl1=10\nt_lvl2=5\nt_lvl3=0\nt_wheel=10\n");
     CHECK(desired_seat_level(10.0, &cfg) == 0, "10.0 C -> off");
     CHECK(desired_seat_level(9.5, &cfg) == 1, "9.5 C -> L1");
@@ -2452,6 +2643,9 @@ static int run_selftest(void) {
 
     CHECK(build_seat_4a2_frames(ZONE_RR, 7, fp, fr) == 0, "rr 4a2");
     CHECK(fp[7] == 0xFF && fp[8] == 0xF7, "rr d5=0xF7");
+
+    CHECK(build_seat_4a2_frames(ZONE_DRV, 4, fp, fr) == 0 && fp[7] == 0x4F, "drv vent Med d4=0x4F");
+    CHECK(build_seat_4a2_frames(ZONE_PAS, 3, fp, fr) == 0 && fp[7] == 0xF3, "pas vent Low d4=0xF3");
 
     build_wheel_4ca_frames(fp, fr);
     CHECK(fp[0] == 0x04 && fp[1] == 0xCA && fp[2] == 0x08 && fp[9] == 0x7F, "wheel press 04 CA .. 7F FF");

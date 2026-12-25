@@ -35,6 +35,7 @@ jobs:
                 systemd/ioniqapp-boot.sh deploy/payload.sh
           bash -n install.sh uninstall.sh scripts/make-release.sh deploy/make_usb.sh deploy/install_ssh.sh
           sh tests/redact.sh
+          sh tests/rclimate.sh
           make release
           ./build/ioniq-autoheat --selftest
           ./scripts/make-release.sh --zips-dir dist/zips

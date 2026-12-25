@@ -57,8 +57,16 @@ Rectangle {
 
     property string apiBase: "http://127.0.0.1:8787"
     property int currentTab: 0          // 0=CarPlay&SSH, 1=Climate, 2=Vehicle, 3=Wi-Fi Details, 4=Wi-Fi Networks, 5=Tools&Logs, 6=Settings
-    property int climateSubTab: 0       // 0=Ignition Auto-Heat, 1=Bluelink Climate
-    onCurrentTabChanged: { if (ahThreshDirty) flushAhThresholds(null); }
+    property int climateSubTab: 0       // 0=Ignition & °C, 1=Bluelink Climate
+    property string helpTopic: ""
+    onCurrentTabChanged: {
+        helpTopic = "";
+        if (ahThreshDirty) flushAhThresholds(null);
+        if (rcDurDirty) flushRcDuration(null);
+    }
+    onClimateSubTabChanged: {
+        helpTopic = "";
+    }
     property bool backendOnline: false
     property bool initialLoadPending: true
     property bool mockMode: false
@@ -139,6 +147,10 @@ Rectangle {
     property int ahRrT1: 10
     property int ahRrT2: 5
     property int ahRrT3: 0
+    property string ahVentIgn: "off"
+    property int ahVentT1: 22
+    property int ahVentT2: 26
+    property int ahVentT3: 30
     property string ahThreshZone: "all"
     property bool ahThreshUserPicked: false
     property bool ahThreshDirty: false
@@ -163,6 +175,10 @@ Rectangle {
     property string rcRecirc: "stock"
     property int rcMinMin: 15
     property int rcMaxMin: 15
+    property var rcDurationSteps: [15, 30, 45, 60, 75, 90, 120, 150, 180, 210, 240, 270, 300, 360, 420, 480, 540, 600, 660, 720, 900, 1080, 1260, 1440]
+    property bool rcDurDirty: false
+    property bool rcDurSaving: false
+    property int rcDurEditGen: 0
     property string rcExtend: "0"
     property bool rcLogEnabled: false
     property bool rcWatcher: false
@@ -497,6 +513,7 @@ Rectangle {
                 ahRr = d.autoheat.rr || "off";
                 ahDriverOnly = d.autoheat.driver_only || "off";
                 if (!ahThreshDirty && !ahThreshSaving) {
+                    ahVentIgn = d.autoheat.vent_ign || "off";
                     if (typeof d.autoheat.t_lvl1 === "number") ahTLvl1 = d.autoheat.t_lvl1;
                     if (typeof d.autoheat.t_lvl2 === "number") ahTLvl2 = d.autoheat.t_lvl2;
                     if (typeof d.autoheat.t_lvl3 === "number") ahTLvl3 = d.autoheat.t_lvl3;
@@ -513,6 +530,9 @@ Rectangle {
                     ahRrT1 = (typeof d.autoheat.rr_t1 === "number") ? d.autoheat.rr_t1 : ahTLvl1;
                     ahRrT2 = (typeof d.autoheat.rr_t2 === "number") ? d.autoheat.rr_t2 : ahTLvl2;
                     ahRrT3 = (typeof d.autoheat.rr_t3 === "number") ? d.autoheat.rr_t3 : ahTLvl3;
+                    ahVentT1 = (typeof d.autoheat.vent_t1 === "number") ? d.autoheat.vent_t1 : 22;
+                    ahVentT2 = (typeof d.autoheat.vent_t2 === "number") ? d.autoheat.vent_t2 : 26;
+                    ahVentT3 = (typeof d.autoheat.vent_t3 === "number") ? d.autoheat.vent_t3 : 30;
                     if (!ahThreshUserPicked && ahThreshZone === "all" && !ahSeatsUniform) {
                         ahThreshZone = "drv";
                     }
@@ -524,8 +544,10 @@ Rectangle {
                 rcSeatsVent = d.rclimate.seats_vent || "off";
                 rcVentOnly = d.rclimate.vent_only || "off";
                 rcRecirc = d.rclimate.recirc || "stock";
-                if (typeof d.rclimate.min_min === "number" && d.rclimate.min_min >= 5) rcMinMin = d.rclimate.min_min;
-                if (typeof d.rclimate.max_min === "number" && d.rclimate.max_min >= 5) rcMaxMin = d.rclimate.max_min;
+                if (!rcDurDirty && !rcDurSaving) {
+                    if (typeof d.rclimate.min_min === "number" && d.rclimate.min_min >= 5) rcMinMin = d.rclimate.min_min;
+                    if (typeof d.rclimate.max_min === "number" && d.rclimate.max_min >= 5) rcMaxMin = d.rclimate.max_min;
+                }
                 rcExtend = d.rclimate.extend || "0";
                 rcLogEnabled = !!d.rclimate.log_enabled;
                 rcWatcher = !!d.rclimate.watcher;
@@ -913,10 +935,141 @@ Rectangle {
     }
 
     function seatLevelLabel(lvl) {
+        if (lvl === "auto") return tr("Auto °C");
         if (lvl === "6" || lvl === "3") return tr("Low");
         if (lvl === "7" || lvl === "4") return tr("Med");
         if (lvl === "8" || lvl === "5") return tr("High");
         return "Off";
+    }
+
+    function ventIgnModeLabel(m) {
+        if (m === "driver") return tr("Driver");
+        if (m === "door") return tr("Door");
+        if (m === "always") return tr("Both");
+        return tr("Off");
+    }
+
+    function stepVentIgnMode(cur, dir) {
+        var modes = ["off", "driver", "door", "always"];
+        var idx = 0;
+        for (var i = 0; i < modes.length; i++) {
+            if (modes[i] === cur) { idx = i; break; }
+        }
+        return modes[(idx + (dir > 0 ? 1 : -1) + modes.length) % modes.length];
+    }
+
+    function applyVentIgnMode(nextMode) {
+        var sendIt = function() {
+            appRoot.ahVentIgn = nextMode;
+            runAction(
+                tr("Updating auto-heat settings..."),
+                "/api/autoheat/set",
+                "extra=vent_ign=" + nextMode
+            );
+        };
+        if (appRoot.ahThreshDirty) {
+            appRoot.flushAhThresholds(sendIt);
+        } else {
+            sendIt();
+        }
+    }
+
+    function formatRcMin(m) {
+        if (m < 60) return m + " min";
+        var h = Math.floor(m / 60);
+        var r = m % 60;
+        return (r === 0) ? (h + " h") : (h + "h " + r + "m");
+    }
+
+    function stepRcDuration(cur, dir) {
+        var steps = rcDurationSteps;
+        var len = steps.length;
+        var i;
+        for (i = 0; i < len; i++) {
+            if (steps[i] === cur) {
+                return steps[(i + (dir > 0 ? 1 : -1) + len) % len];
+            }
+        }
+        if (dir > 0) {
+            for (i = 0; i < len; i++) {
+                if (steps[i] > cur) return steps[i];
+            }
+            return steps[0];
+        }
+        for (i = len - 1; i >= 0; i--) {
+            if (steps[i] < cur) return steps[i];
+        }
+        return steps[len - 1];
+    }
+
+    function adjustRcDuration(which, dir) {
+        if (which === "min") {
+            var nm = stepRcDuration(rcMinMin, dir);
+            rcMinMin = nm;
+            if (rcMaxMin < nm) rcMaxMin = nm;
+        } else {
+            var nx = stepRcDuration(rcMaxMin, dir);
+            rcMaxMin = nx;
+            if (rcMinMin > nx) rcMinMin = nx;
+        }
+        rcDurEditGen += 1;
+        rcDurDirty = true;
+        rcDurSaveTimer.restart();
+    }
+
+    function flushRcDuration(afterCb) {
+        rcDurSaveTimer.stop();
+        if (!rcDurDirty || isDestroyed) {
+            if (afterCb) afterCb();
+            return;
+        }
+        var sentGen = rcDurEditGen;
+        var extra = "min_min=" + rcMinMin + ",max_min=" + rcMaxMin;
+        rcDurSaving = true;
+        var xhr = new XMLHttpRequest();
+        var done = false;
+        xhr.open("POST", apiBase + "/api/rclimate/set");
+        xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        xhr.onreadystatechange = function() {
+            if (done || xhr.readyState !== XMLHttpRequest.DONE) return;
+            done = true;
+            rcDurSaving = false;
+            if (isDestroyed) return;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                var ok = false;
+                var msg = "";
+                try {
+                    var d = JSON.parse(xhr.responseText);
+                    ok = !!(d && d.ok);
+                    msg = (d && d.message) ? d.message : "";
+                } catch (e) {}
+                if (ok) {
+                    if (rcDurEditGen === sentGen) {
+                        rcDurDirty = false;
+                        showToast(msg || tr("Done"), false);
+                        fetchStatus(false);
+                    } else {
+                        rcDurSaveTimer.restart();
+                    }
+                } else {
+                    rcDurDirty = false;
+                    showToast(msg || tr("Operation failed"), true);
+                    fetchStatus(false);
+                }
+            } else {
+                rcDurDirty = false;
+                showToast(tr("Backend unreachable (HTTP %1)", xhr.status), true);
+            }
+            if (afterCb) afterCb();
+        };
+        xhr.send("extra=" + encodeURIComponent(extra));
+    }
+
+    Timer {
+        id: rcDurSaveTimer
+        interval: 1200
+        repeat: false
+        onTriggered: flushRcDuration(null)
     }
 
     function ventOnlyModeLabel(m) {
@@ -965,15 +1118,17 @@ Rectangle {
     }
 
     function autoHeatStatusLabel() {
-        if (!ahEnabled) return tr("Off");
+        if (!ahEnabled && ahVentIgn === "off") return tr("Off");
         var n = 0;
         if (ahDrv !== "off") n++;
         if (ahWheel !== "off") n++;
         if (ahPas !== "off") n++;
         if (ahRl !== "off") n++;
         if (ahRr !== "off") n++;
-        if (n === 0 && ahDriverOnly !== "off") return tr("Driver Only");
+        if (n === 0 && ahVentIgn !== "off" && ahDriverOnly === "off") return "≥ " + ahVentT1 + "°C";
+        if (n === 0 && ahDriverOnly !== "off" && ahVentIgn === "off") return tr("Driver Only");
         if (ahDriverOnly !== "off") n++;
+        if (ahVentIgn !== "off") return "< " + ahTLvl1 + "°C · ≥ " + ahVentT1 + "°C";
         return "< " + ahTLvl1 + "°C (" + n + ")";
     }
 
@@ -1014,53 +1169,72 @@ Rectangle {
     }
 
     function adjustAhThreshold(key, newVal) {
-        var nv = clampAhTemp(newVal);
-        if (key === "t_wheel") {
-            ahTWheel = nv;
-        } else if (key === "t_lvl1") {
-            ahTLvl1 = nv;
-            ahDrvT1 = nv; if (ahDrvT2 > ahDrvT1) ahDrvT2 = ahDrvT1; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
-            ahPasT1 = nv; if (ahPasT2 > ahPasT1) ahPasT2 = ahPasT1; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
-            ahRlT1  = nv; if (ahRlT2  > ahRlT1)  ahRlT2  = ahRlT1;  if (ahRlT3  > ahRlT2)  ahRlT3  = ahRlT2;
-            ahRrT1  = nv; if (ahRrT2  > ahRrT1)  ahRrT2  = ahRrT1;  if (ahRrT3  > ahRrT2)  ahRrT3  = ahRrT2;
-            ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
-        } else if (key === "t_lvl2") {
-            ahTLvl2 = nv;
-            ahDrvT2 = nv; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
-            ahPasT2 = nv; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
-            ahRlT2  = nv; if (ahRlT1  < ahRlT2)  ahRlT1  = ahRlT2;  if (ahRlT3  > ahRlT2)  ahRlT3  = ahRlT2;
-            ahRrT2  = nv; if (ahRrT1  < ahRrT2)  ahRrT1  = ahRrT2;  if (ahRrT3  > ahRrT2)  ahRrT3  = ahRrT2;
-            ahTLvl1 = ahDrvT1; ahTLvl3 = ahDrvT3;
-        } else if (key === "t_lvl3") {
-            ahTLvl3 = nv;
-            ahDrvT3 = nv; if (ahDrvT2 < ahDrvT3) ahDrvT2 = ahDrvT3; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2;
-            ahPasT3 = nv; if (ahPasT2 < ahPasT3) ahPasT2 = ahPasT3; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2;
-            ahRlT3  = nv; ahRlT2 = nv; if (ahRlT1 < ahRlT3) ahRlT1 = ahRlT3;
-            ahRrT3  = nv; ahRrT2 = nv; if (ahRrT1 < ahRrT3) ahRrT1 = ahRrT3;
-            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2;
-        } else if (key === "drv_t1") {
-            ahDrvT1 = nv; if (ahDrvT2 > ahDrvT1) ahDrvT2 = ahDrvT1; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
-            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
-        } else if (key === "drv_t2") {
-            ahDrvT2 = nv; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
-            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
-        } else if (key === "drv_t3") {
-            ahDrvT3 = nv; if (ahDrvT2 < ahDrvT3) ahDrvT2 = ahDrvT3; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2;
-            ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
-        } else if (key === "pas_t1") {
-            ahPasT1 = nv; if (ahPasT2 > ahPasT1) ahPasT2 = ahPasT1; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
-        } else if (key === "pas_t2") {
-            ahPasT2 = nv; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
-        } else if (key === "pas_t3") {
-            ahPasT3 = nv; if (ahPasT2 < ahPasT3) ahPasT2 = ahPasT3; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2;
-        } else if (key === "rl_t1") {
-            ahRlT1 = nv; if (ahRlT3 > ahRlT1) ahRlT3 = ahRlT1; ahRlT2 = ahRlT3;
-        } else if (key === "rl_t3") {
-            ahRlT3 = nv; ahRlT2 = nv; if (ahRlT1 < ahRlT3) ahRlT1 = ahRlT3;
-        } else if (key === "rr_t1") {
-            ahRrT1 = nv; if (ahRrT3 > ahRrT1) ahRrT3 = ahRrT1; ahRrT2 = ahRrT3;
-        } else if (key === "rr_t3") {
-            ahRrT3 = nv; ahRrT2 = nv; if (ahRrT1 < ahRrT3) ahRrT1 = ahRrT3;
+        var minVent = Math.max(10, Math.max(ahDrvT1, ahPasT1) + 2);
+        if (key === "vent_t1") {
+            ahVentT1 = Math.max(minVent, Math.min(40, newVal));
+            if (ahVentT2 < ahVentT1) ahVentT2 = ahVentT1;
+            if (ahVentT3 < ahVentT2) ahVentT3 = ahVentT2;
+        } else if (key === "vent_t2") {
+            ahVentT2 = Math.max(minVent, Math.min(40, newVal));
+            if (ahVentT1 > ahVentT2) ahVentT1 = ahVentT2;
+            if (ahVentT3 < ahVentT2) ahVentT3 = ahVentT2;
+        } else if (key === "vent_t3") {
+            ahVentT3 = Math.max(minVent, Math.min(40, newVal));
+            if (ahVentT2 > ahVentT3) ahVentT2 = ahVentT3;
+            if (ahVentT1 > ahVentT2) ahVentT1 = ahVentT2;
+        } else {
+            var nv = clampAhTemp(newVal);
+            if (key === "t_wheel") {
+                ahTWheel = nv;
+            } else if (key === "t_lvl1") {
+                ahTLvl1 = nv;
+                ahDrvT1 = nv; if (ahDrvT2 > ahDrvT1) ahDrvT2 = ahDrvT1; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+                ahPasT1 = nv; if (ahPasT2 > ahPasT1) ahPasT2 = ahPasT1; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+                ahRlT1  = nv; if (ahRlT2  > ahRlT1)  ahRlT2  = ahRlT1;  if (ahRlT3  > ahRlT2)  ahRlT3  = ahRlT2;
+                ahRrT1  = nv; if (ahRrT2  > ahRrT1)  ahRrT2  = ahRrT1;  if (ahRrT3  > ahRrT2)  ahRrT3  = ahRrT2;
+                ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+            } else if (key === "t_lvl2") {
+                ahTLvl2 = nv;
+                ahDrvT2 = nv; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+                ahPasT2 = nv; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+                ahRlT2  = nv; if (ahRlT1  < ahRlT2)  ahRlT1  = ahRlT2;  if (ahRlT3  > ahRlT2)  ahRlT3  = ahRlT2;
+                ahRrT2  = nv; if (ahRrT1  < ahRrT2)  ahRrT1  = ahRrT2;  if (ahRrT3  > ahRrT2)  ahRrT3  = ahRrT2;
+                ahTLvl1 = ahDrvT1; ahTLvl3 = ahDrvT3;
+            } else if (key === "t_lvl3") {
+                ahTLvl3 = nv;
+                ahDrvT3 = nv; if (ahDrvT2 < ahDrvT3) ahDrvT2 = ahDrvT3; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2;
+                ahPasT3 = nv; if (ahPasT2 < ahPasT3) ahPasT2 = ahPasT3; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2;
+                ahRlT3  = nv; ahRlT2 = nv; if (ahRlT1 < ahRlT3) ahRlT1 = ahRlT3;
+                ahRrT3  = nv; ahRrT2 = nv; if (ahRrT1 < ahRrT3) ahRrT1 = ahRrT3;
+                ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2;
+            } else if (key === "drv_t1") {
+                ahDrvT1 = nv; if (ahDrvT2 > ahDrvT1) ahDrvT2 = ahDrvT1; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+                ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+            } else if (key === "drv_t2") {
+                ahDrvT2 = nv; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2; if (ahDrvT3 > ahDrvT2) ahDrvT3 = ahDrvT2;
+                ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+            } else if (key === "drv_t3") {
+                ahDrvT3 = nv; if (ahDrvT2 < ahDrvT3) ahDrvT2 = ahDrvT3; if (ahDrvT1 < ahDrvT2) ahDrvT1 = ahDrvT2;
+                ahTLvl1 = ahDrvT1; ahTLvl2 = ahDrvT2; ahTLvl3 = ahDrvT3;
+            } else if (key === "pas_t1") {
+                ahPasT1 = nv; if (ahPasT2 > ahPasT1) ahPasT2 = ahPasT1; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+            } else if (key === "pas_t2") {
+                ahPasT2 = nv; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2; if (ahPasT3 > ahPasT2) ahPasT3 = ahPasT2;
+            } else if (key === "pas_t3") {
+                ahPasT3 = nv; if (ahPasT2 < ahPasT3) ahPasT2 = ahPasT3; if (ahPasT1 < ahPasT2) ahPasT1 = ahPasT2;
+            } else if (key === "rl_t1") {
+                ahRlT1 = nv; if (ahRlT3 > ahRlT1) ahRlT3 = ahRlT1; ahRlT2 = ahRlT3;
+            } else if (key === "rl_t3") {
+                ahRlT3 = nv; ahRlT2 = nv; if (ahRlT1 < ahRlT3) ahRlT1 = ahRlT3;
+            } else if (key === "rr_t1") {
+                ahRrT1 = nv; if (ahRrT3 > ahRrT1) ahRrT3 = ahRrT1; ahRrT2 = ahRrT3;
+            } else if (key === "rr_t3") {
+                ahRrT3 = nv; ahRrT2 = nv; if (ahRrT1 < ahRrT3) ahRrT1 = ahRrT3;
+            }
+            minVent = Math.max(10, Math.max(ahDrvT1, ahPasT1) + 2);
+            if (ahVentT1 < minVent) ahVentT1 = Math.min(40, minVent);
+            if (ahVentT2 < ahVentT1) ahVentT2 = ahVentT1;
+            if (ahVentT3 < ahVentT2) ahVentT3 = ahVentT2;
         }
         ahThreshEditGen += 1;
         ahThreshDirty = true;
@@ -1078,7 +1252,8 @@ Rectangle {
                   + ",pas_t1=" + ahPasT1 + ",pas_t2=" + ahPasT2 + ",pas_t3=" + ahPasT3
                   + ",rl_t1=" + ahRlT1 + ",rl_t2=" + ahRlT3 + ",rl_t3=" + ahRlT3
                   + ",rr_t1=" + ahRrT1 + ",rr_t2=" + ahRrT3 + ",rr_t3=" + ahRrT3
-                  + ",t_wheel=" + ahTWheel;
+                  + ",t_wheel=" + ahTWheel
+                  + ",vent_t1=" + ahVentT1 + ",vent_t2=" + ahVentT2 + ",vent_t3=" + ahVentT3;
         ahThreshSaving = true;
         var xhr = new XMLHttpRequest();
         var done = false;
@@ -1126,6 +1301,530 @@ Rectangle {
         onTriggered: flushAhThresholds(null)
     }
 
+    function selectHelp(key) {
+        playBeep();
+        helpTopic = (helpTopic === key) ? "" : key;
+    }
+
+    function getHelpSpec(key) {
+        if (key === "cp_live") {
+            return {
+                title: tr("CarPlay Wireless"),
+                summary: tr("Starts or pauses the head unit's wireless CarPlay & Android Auto access point and Bluetooth bridge live without rebooting."),
+                options: [
+                    { name: tr("ON (AP Active)"), desc: tr("Broadcasts the vehicle Wi-Fi access point and pairs automatically over Bluetooth for wireless projection.") },
+                    { name: tr("OFF (Paused)"), desc: tr("Stops the CarPlay access point immediately so wlan0 can scan and join home Wi-Fi or a phone hotspot.") }
+                ],
+                note: tr("Tip: SSH on port 2222 works both over home Wi-Fi and while connected to the CarPlay AP.")
+            };
+        }
+        if (key === "cp_boot") {
+            return {
+                title: tr("CarPlay auto-start on boot"),
+                summary: tr("Controls whether the wireless projection bridge and AAC audio shim load automatically every time the car starts."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Preloads the glitch-free AAC audio shim and starts wireless projection automatically on every ignition boot.") },
+                    { name: tr("Disabled"), desc: tr("Boots in stock wired-only projection mode and leaves Wi-Fi free for client connections.") }
+                ],
+                note: tr("If the head unit booted with auto-start disabled, enable it and reboot once so wireless AAC audio is loaded.")
+            };
+        }
+        if (key === "cp_mode") {
+            return {
+                title: tr("Wireless Mode"),
+                summary: tr("Chooses which wireless smartphone projection protocols are advertised by the head unit."),
+                options: [
+                    { name: tr("Both"), desc: tr("Accepts both Apple CarPlay and Android Auto phones wirelessly.") },
+                    { name: tr("CarPlay Only"), desc: tr("Advertises wireless Apple CarPlay only (useful in households with both iPhone and Android phones).") },
+                    { name: tr("Android Auto Only"), desc: tr("Advertises wireless Android Auto only.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "cp_ev_pack") {
+            return {
+                title: tr("EV Routing Battery (kWh)"),
+                summary: tr("Streams live battery state-of-charge and usable pack capacity to Apple Maps and Google Maps for automatic charging-stop planning."),
+                options: [
+                    { name: tr("Auto|ev"), desc: tr("Selects the standard usable pack size for your detected model (77.4 kWh E-GMP or 49.0 kWh Inster).") },
+                    { name: tr("42 – 84 kWh"), desc: tr("Pins the exact usable battery capacity in kWh for accurate arrival SoC predictions.") },
+                    { name: tr("Off|ev"), desc: tr("Stops sending EV battery telemetry to CarPlay and Android Auto navigation apps.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "cp_ev_plug") {
+            return {
+                title: tr("EV Charging Plugs"),
+                summary: tr("Tells Apple Maps and Google Maps which DC fast-charging connectors your vehicle supports when selecting charging stops."),
+                options: [
+                    { name: tr("Auto (CCS2)"), desc: tr("European / international Type 2 + CCS Combo 2 fast-charging profile.") },
+                    { name: tr("CCS1 / NACS / CHAdeMO"), desc: tr("Selects North American CCS1, Tesla/NACS, or CHAdeMO connector filtering.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "cp_ultra") {
+            return {
+                title: tr("CarPlay Climate & Car Page"),
+                summary: tr("Exposes live Hyundai cabin climate, seat heaters, vehicle telemetry, and volume feedback directly inside CarPlay."),
+                options: [
+                    { name: tr("Off|ev"), desc: tr("Standard Apple CarPlay interface without vehicle climate integration.") },
+                    { name: tr("View"), desc: tr("Read-only climate bar, live Car Page telemetry, and on-screen car volume indicator.") },
+                    { name: tr("Temp"), desc: tr("Allows adjusting cabin temperature from CarPlay plus live Car Page and volume display.") },
+                    { name: tr("Full"), desc: tr("Full two-way control of cabin temperature, HVAC modes, seat heating/cooling, and steering wheel heat.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "cp_style") {
+            return {
+                title: tr("CarPlay Climate Style"),
+                summary: tr("Selects how CarPlay renders vehicle climate controls and native car apps on screen."),
+                options: [
+                    { name: tr("Classic"), desc: tr("Adds a compact climate bar along the bottom of CarPlay without re-pairing your iPhone.") },
+                    { name: tr("Apps"), desc: tr("Adds dedicated Climate and Vehicle apps plus CarPlay wallpapers while keeping the standard dock.") },
+                    { name: tr("Ultra"), desc: tr("Full next-generation CarPlay Ultra app layout (requires Forget This Car on iPhone and re-pairing once).") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "cp_dock") {
+            return {
+                title: tr("CarPlay Dock Position"),
+                summary: tr("Sets where the CarPlay app shortcut bar sits on the widescreen display."),
+                options: [
+                    { name: tr("Auto|ev"), desc: tr("Uses the left side dock in standard CarPlay, or the bottom dock when CarPlay Climate is enabled.") },
+                    { name: tr("Bottom"), desc: tr("Places a horizontal dock along the bottom edge (reconnect CarPlay to apply).") },
+                    { name: tr("Side"), desc: tr("Places the vertical iOS dock on the driver side (reconnect CarPlay to apply).") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "cp_corners") {
+            return {
+                title: tr("CarPlay Display Corners"),
+                summary: tr("Controls whether CarPlay rounds the four video corners or fills every pixel of the rectangular LCD."),
+                options: [
+                    { name: tr("Rounded"), desc: tr("Stock iOS rounded video corners with small black corner masks.") },
+                    { name: tr("Square"), desc: tr("True edge-to-edge full-bleed video with no black corner triangles (reconnect CarPlay to apply).") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "skip_confirm") {
+            return {
+                title: tr("Auto-confirm safety disclaimer"),
+                summary: tr("Automatically dismisses the startup driver profile and safety disclaimer screen so the head unit is ready without tapping Confirm."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Confirms the active profile automatically right after boot.") },
+                    { name: tr("Disabled"), desc: tr("Leaves the factory Hyundai Confirm countdown screen untouched.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "auto_proj") {
+            return {
+                title: tr("Auto-open CarPlay / Android Auto"),
+                summary: tr("Automatically brings wireless CarPlay or Android Auto to the foreground as soon as your phone connects after startup."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Switches from the Hyundai Home screen straight into CarPlay or Android Auto once projection links.") },
+                    { name: tr("Disabled"), desc: tr("Keeps projection connected in the background on the Home screen until you tap CarPlay / Android Auto.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "fast_boot") {
+            return {
+                title: tr("Fast Boot (Navigation later)"),
+                summary: tr("Reorders cold-boot service startup so the Home screen and wireless projection become interactive roughly 10 seconds sooner."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Shows the Home screen first and launches stock Hyundai Navigation right afterwards in the background.") },
+                    { name: tr("Disabled"), desc: tr("Uses the factory boot sequence that waits for stock Navigation before showing Home.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "ota_block") {
+            return {
+                title: tr("Block OTA Updates"),
+                summary: tr("Prevents background over-the-air firmware updates from overwriting root access while keeping Bluelink remote services and SOS working normally."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Blocks the head-unit OTA update client while leaving Bluelink telematics and eCall/SOS untouched.") },
+                    { name: tr("Disabled"), desc: tr("Allows Hyundai over-the-air software downloads as normal.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "ssh_access") {
+            return {
+                title: tr("SSH Access (Dropbear)"),
+                summary: tr("Runs the lightweight Dropbear SSH daemon on TCP port 2222 for diagnostics and command-line access."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Accepts SSH connections on port 2222 over either client Wi-Fi or the CarPlay Wi-Fi AP.") },
+                    { name: tr("Disabled"), desc: tr("Stops the Dropbear SSH process immediately.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "wifi_jump") {
+            return {
+                title: tr("Wi-Fi Connections"),
+                summary: tr("Opens the Wi-Fi scanner and saved networks manager to join a home network or phone hotspot."),
+                options: [
+                    { name: tr("Scan & Connect"), desc: tr("Pauses the CarPlay AP if active, scans 2.4 / 5 GHz networks, and saves WPA2 credentials.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "ah_main") {
+            return {
+                title: tr("Ignition Auto-Heat & Seat Cool (°C)"),
+                summary: tr("Automatically warms or cools seats and the steering wheel once per startup based on outside temperature and live door occupancy, and shares these exact °C thresholds with Bluelink Auto °C."),
+                options: [
+                    { name: tr("Off / Auto / Door / Always"), desc: tr("Driver & Wheel run in Auto; Passenger & Rear seats can trigger only when their door opens (Door) or on every cold start (Always).") },
+                    { name: tr("Driver Only (Solo)"), desc: tr("Engages Driver-Only HVAC airflow automatically when no passenger doors open.") },
+                    { name: tr("Seat Cool (≥ °C)"), desc: tr("Auto-ventilates front seats on warm startups (Off, Driver, Door, or Both) using non-overlapping ≥ Low / Med / High °C thresholds.") },
+                    { name: tr("Shared °C Thresholds"), desc: tr("Cold (< °C) and Seat Cool (≥ °C) thresholds are enforced at least 2 °C apart and reused directly by Bluelink Auto °C.") }
+                ],
+                note: tr("Tip: Manual button presses on the console are never overridden after the initial startup trigger.")
+            };
+        }
+        if (key === "rc_vent_only") {
+            return {
+                title: tr("Summer Vent-Only Mode"),
+                summary: tr("Lets Bluelink flush trapped hot cabin air using fresh outside air without running the A/C compressor or PTC cabin heater."),
+                options: [
+                    { name: tr("Off"), desc: tr("Standard Bluelink behavior — uses A/C cooling and PTC heating normally on every remote start.") },
+                    { name: tr("Smart"), desc: tr("Runs fresh-air blower only — A/C compressor and PTC heater OFF — whenever you start normal Bluelink climate (17.5–27 °C without Heat/Defrost). Tapping Max Cooling (LO / 17.0 °C) in Bluelink still uses full A/C cooling, and Max Heating / Defrost still uses full cabin heat.") },
+                    { name: tr("Always"), desc: tr("Forces fresh-air fan ventilation (A/C & heater OFF) on every Bluelink start, except when Front Defrost is requested for windshield safety.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "rc_recirc") {
+            return {
+                title: tr("Air Intake / Recirculation"),
+                summary: tr("Controls the HVAC outside air intake damper during Bluelink remote climatization."),
+                options: [
+                    { name: tr("Stock"), desc: tr("Leaves intake control to the factory climate controller (Vent-Only automatically selects Fresh Air).") },
+                    { name: tr("Fresh Air"), desc: tr("Forces outside air intake open to expel hot, stale cabin air faster.") },
+                    { name: tr("Recirculate"), desc: tr("Closes the outside intake flap to maximize A/C cool-down or cabin warm-up in dusty or polluted areas.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "rc_seat_heat") {
+            return {
+                title: tr("Front Seat Heating (Cold)"),
+                summary: tr("Automatically warms the front seats during Bluelink remote climate starts."),
+                options: [
+                    { name: tr("Off"), desc: tr("Leaves remote front seat heating off.") },
+                    { name: tr("Auto °C"), desc: tr("Uses the exact Driver, Passenger, and Steering Wheel cold temperature thresholds from Ignition & °C — no duplicate settings, and never turns on in warm weather.") },
+                    { name: tr("Low / Med / High"), desc: tr("Requests a fixed heating level on cold Bluelink starts.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "rc_seat_vent") {
+            return {
+                title: tr("Front Seat Ventilation (Summer)"),
+                summary: tr("Automatically ventilates the front seats during warm or Vent-Only Bluelink remote climate starts."),
+                options: [
+                    { name: tr("Off"), desc: tr("Leaves remote front seat ventilation off.") },
+                    { name: tr("Auto °C"), desc: tr("Uses the Seat Cool outside temperature thresholds (≥ Low / Med / High °C) from Ignition & °C — can be left on Auto °C year-round alongside Seat Heating Auto °C with zero conflict.") },
+                    { name: tr("Low / Med / High"), desc: tr("Requests a fixed seat ventilation level on summer or Vent-Only Bluelink starts.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "rc_duration") {
+            return {
+                title: tr("Climatization Time (Min / Max)"),
+                summary: tr("Sets the minimum and maximum runtime from 15 min up to 24 h (using 15m, 30m, 1h, and 3h steps with wrap-around across 15 min ↔ 24 h)."),
+                options: [
+                    { name: tr("Min"), desc: tr("Guaranteed minimum runtime before the watcher checks whether the cabin has reached target temperature.") },
+                    { name: tr("Max"), desc: tr("Maximum total runtime (up to 24 h); stops automatically between Min and Max once the cabin AUTO blower tapers down.") },
+                    { name: tr("Safety Stops"), desc: tr("Stops immediately on door unlock or open, vehicle READY / gear shift, or if HV battery drops below 20%.") }
+                ],
+                note: tr("Tip: If you do not want climatization to stop early when the cabin settles, simply set Min = Max = your desired time (for example 2 h / 2 h).")
+            };
+        }
+        if (key === "rc_log") {
+            return {
+                title: tr("Bluelink Remote Climate Log"),
+                summary: tr("Records Bluelink TmsRemoteApp climate requests, CAN 0x4A2 HVAC frames, and duration extensions to remote-climate.log for diagnostics."),
+                options: [
+                    { name: tr("ON"), desc: tr("Logs remote climate start/stop events and HVAC state transitions (viewable under Tools & Logs).") },
+                    { name: tr("Off"), desc: tr("Disables diagnostic logging during normal everyday use.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "precond") {
+            return {
+                title: tr("Manual Battery Pre-conditioning"),
+                summary: tr("Triggers high-voltage battery pack heating on demand before DC fast charging without entering a charger in stock Hyundai Navigation."),
+                options: [
+                    { name: tr("ON"), desc: tr("Sends CAN 0x4ED / 0x0C7 pre-conditioning requests for up to 30 minutes when battery temperature is below ~21 °C.") },
+                    { name: tr("Off"), desc: tr("Stops manual battery heating immediately.") }
+                ],
+                note: tr("Requires Battery Conditioning Mode enabled in the car's EV Settings and sufficient HV battery SoC.")
+            };
+        }
+        if (key === "star_console") {
+            return {
+                title: tr("Physical Star (★) Button"),
+                summary: tr("Assigns a one-press custom shortcut to the center-console Favorite (★) hardware button."),
+                options: [
+                    { name: tr("Off"), desc: tr("Uses only the stock Hyundai Custom Button ★ assignment.") },
+                    { name: tr("App / CarPlay / AA"), desc: tr("Opens IONIQ Control directly or jumps straight into Apple CarPlay / Android Auto.") },
+                    { name: tr("Pre-cond. / SLI / Script"), desc: tr("Toggles manual battery pre-conditioning, mutes Speed Limit Info (ISLA), or executes your custom star.sh script.") }
+                ],
+                note: tr("Set the console ★ button to Home in Hyundai Settings → Button so presses are intercepted cleanly.")
+            };
+        }
+        if (key === "star_wheel") {
+            return {
+                title: tr("Steering-Wheel Star (★) Button"),
+                summary: tr("Assigns an independent custom shortcut to the steering-wheel Favorite (★) button while driving."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps the stock steering-wheel ★ function.") },
+                    { name: tr("App / CarPlay / AA"), desc: tr("Opens IONIQ Control or switches immediately to CarPlay / Android Auto.") },
+                    { name: tr("Pre-cond. / SLI / Script"), desc: tr("Toggles battery pre-conditioning, sends an ISLA speed-limit mute pulse, or runs star.sh.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "statusbar") {
+            return {
+                title: tr("Status Bar Quick Buttons"),
+                summary: tr("Adds native quick-action icons (CarPlay shortcut and EV battery pre-conditioning toggle) into Hyundai's top status bar via a non-persistent tmpfs bind mount."),
+                options: [
+                    { name: tr("Enabled"), desc: tr("Displays one-tap CarPlay and Battery icons in the top bar across Hyundai screens.") },
+                    { name: tr("Disabled"), desc: tr("Restores the unmodified factory Hyundai top status bar.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "evpanel") {
+            return {
+                title: tr("Split-Screen EV Dashboard"),
+                summary: tr("Replaces one of the right-hand Split-Screen widget cards with a live EV power, efficiency, 12V battery, and pack temperature dashboard."),
+                options: [
+                    { name: tr("Off"), desc: tr("Keeps all factory Hyundai Split-Screen cards.") },
+                    { name: tr("Energy / Compass / Clock / EV"), desc: tr("Chooses which host Split-Screen card displays the live EV telemetry panel (reboot once after changing host slot).") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "sli") {
+            return {
+                title: tr("Speed Limit Info (SLI) on Ignition"),
+                summary: tr("Automatically switches EU UNECE Intelligent Speed Limit Assist (ISLA) from overspeed chimes to silent visual-only Speed Limit Info once after each ignition start."),
+                options: [
+                    { name: tr("Off"), desc: tr("Leaves factory EU speed-limit acoustic warnings enabled on startup.") },
+                    { name: tr("OEM"), desc: tr("Calls the head unit's native D-Bus vrSetISLA voice-command handler once after startup.") },
+                    { name: tr("Mute 2s"), desc: tr("Simulates the steering-wheel 2-second Mute hold shortcut once per ignition cycle.") },
+                    { name: tr("CAN"), desc: tr("Sends direct CAN + OEM ISLA mode frames automatically on ignition.") }
+                ],
+                note: tr("Tap Test while the car is in READY mode to verify which method works best on your model year.")
+            };
+        }
+        if (key === "lang") {
+            return {
+                title: tr("Language / Lingua"),
+                summary: tr("Changes the display language of IONIQ Control, backend toast notifications, and the on-screen touch keyboard immediately without rebooting."),
+                options: [
+                    { name: tr("Persistent Preference"), desc: tr("Saved in /rw_data/ioniqapp/settings.conf and remembered across reboots.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "vehicle_type") {
+            return {
+                title: tr("Vehicle Type"),
+                summary: tr("Controls whether EV-only features (EV routing telemetry, battery pre-conditioning, 24 h climatization time, and Split-Screen EV dashboard) are shown."),
+                options: [
+                    { name: tr("Auto|ev"), desc: tr("Detects your powertrain automatically from the head unit's vehicle configuration.") },
+                    { name: tr("Electric"), desc: tr("Shows all EV battery, charging, and remote climatization controls.") },
+                    { name: tr("Petrol / Hybrid"), desc: tr("Hides high-voltage EV-only rows for combustion and hybrid models.") }
+                ],
+                note: ""
+            };
+        }
+        if (key === "sys_info") {
+            return {
+                title: tr("System Information"),
+                summary: tr("Displays the installed IONIQ Control version, Gen5W_L firmware build, Day/Night theme state, and local root backend health."),
+                options: [
+                    { name: tr("Automatic Day / Night"), desc: tr("Follows the instrument cluster dimmer and headlight sensor live via AppHomeModel.") },
+                    { name: tr("Local Backend (127.0.0.1:8787)"), desc: tr("Executes privileged head-unit actions locally on the loopback interface with zero external network exposure.") }
+                ],
+                note: ""
+            };
+        }
+        return null;
+    }
+
+    Component {
+        id: helpDetailComp
+        Item {
+            anchors.fill: parent
+            property var spec: appRoot.getHelpSpec(appRoot.helpTopic)
+
+            Connections {
+                target: appRoot
+                onHelpTopicChanged: helpFlick.contentY = 0
+            }
+
+            Item {
+                x: 28; y: 14; width: parent.width - 56; height: 48
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: helpCloseBtn.left; anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: spec ? spec.title : ""
+                    color: cTextStrong
+                    font.family: "HKMC_FONT_B"
+                    font.pixelSize: fs(25)
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 18
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    id: helpCloseBtn
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 124; height: 42; radius: 10
+                    color: helpCloseMa.pressed ? cBtnPressed : cBtnBg
+                    border.color: helpCloseMa.pressed ? cAccent : cBtnBorder
+                    border.width: 1
+                    Text {
+                        anchors.centerIn: parent
+                        text: "×  " + tr("Close")
+                        color: helpCloseMa.pressed ? cAccent : cText
+                        font.family: "HKMC_FONT_B"
+                        font.pixelSize: fs(19)
+                        width: parent.width - 14; height: parent.height
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                    }
+                    MouseArea {
+                        id: helpCloseMa; anchors.fill: parent
+                        onClicked: { playBeep(); appRoot.helpTopic = ""; }
+                    }
+                }
+            }
+
+            Rectangle {
+                x: 28; y: 66; width: parent.width - 56; height: 1
+                color: cDividerStrong
+            }
+
+            Flickable {
+                id: helpFlick
+                x: 28; y: 76; width: parent.width - 56; height: parent.height - 88
+                contentWidth: width
+                contentHeight: helpBodyCol.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: helpBodyCol
+                    width: parent.width
+                    spacing: 12
+
+                    Text {
+                        width: parent.width
+                        text: spec ? spec.summary : ""
+                        color: cText
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(20)
+                        lineHeightMode: Text.FixedHeight; lineHeight: 28
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Rectangle {
+                        visible: !!(spec && spec.options && spec.options.length > 0)
+                        width: parent.width
+                        height: helpOptsCol.height + 24
+                        radius: 14
+                        color: cCardBg
+                        border.color: cDividerStrong
+                        border.width: 1
+
+                        Column {
+                            id: helpOptsCol
+                            x: 16; y: 12
+                            width: parent.width - 32
+                            spacing: 10
+
+                            Repeater {
+                                model: (spec && spec.options) ? spec.options : []
+                                delegate: Column {
+                                    width: helpOptsCol.width
+                                    spacing: 2
+
+                                    Text {
+                                        width: parent.width
+                                        text: modelData.name
+                                        color: cAccent
+                                        font.family: "HKMC_FONT_B"
+                                        font.pixelSize: fs(19)
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: modelData.desc
+                                        color: cText
+                                        font.family: "HKMC_FONT_R"
+                                        font.pixelSize: fs(18)
+                                        lineHeightMode: Text.FixedHeight; lineHeight: 25
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Item {
+                                        visible: index < ((spec && spec.options) ? (spec.options.length - 1) : 0)
+                                        width: parent.width; height: 6
+                                        Rectangle {
+                                            anchors.bottom: parent.bottom
+                                            width: parent.width; height: 1
+                                            color: cDivider
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !!(spec && spec.note && spec.note.length > 0)
+                        width: parent.width
+                        height: helpNoteTxt.height + 20
+                        radius: 12
+                        color: cRailActiveBg
+                        border.color: cAccent
+                        border.width: 1
+
+                        Text {
+                            id: helpNoteTxt
+                            x: 14; y: 10
+                            width: parent.width - 28
+                            text: (spec && spec.note) ? spec.note : ""
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(18)
+                            lineHeightMode: Text.FixedHeight; lineHeight: 25
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Component.onCompleted: {
         fetchStatus(true);
         fetchSavedWifi();
@@ -1133,6 +1832,7 @@ Rectangle {
 
     Component.onDestruction: {
         ahSaveTimer.stop();
+        rcDurSaveTimer.stop();
         isDestroyed = true;
         pollTimer.stop();
         fastRevalidateTimer.stop();
@@ -1180,10 +1880,17 @@ Rectangle {
                     id: backMa; anchors.fill: parent
                     onClicked: {
                         playBeep();
+                        var finishClose = function() {
+                            if (appRoot.rcDurDirty) {
+                                appRoot.flushRcDuration(function() { appRoot.closeRequested(); });
+                            } else {
+                                appRoot.closeRequested();
+                            }
+                        };
                         if (appRoot.ahThreshDirty) {
-                            appRoot.flushAhThresholds(function() { appRoot.closeRequested(); });
+                            appRoot.flushAhThresholds(finishClose);
                         } else {
-                            appRoot.closeRequested();
+                            finishClose();
                         }
                     }
                 }
@@ -1427,7 +2134,8 @@ Rectangle {
                 // Row 1: CarPlay Wireless (Live Toggle)
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowCpMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "cp_live" ? cRailActiveBg : ((rowCpHelpMa.pressed || rowCpMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_live"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -1484,7 +2192,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowCpMa; anchors.fill: parent
+                        id: rowCpHelpMa
+                        anchors.left: parent.left; anchors.right: rowCpMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("cp_live")
+                    }
+
+                    MouseArea {
+                        id: rowCpMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (cpApActive) {
@@ -1509,7 +2226,8 @@ Rectangle {
                 // Row 2: CarPlay Autostart at boot
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowBootMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "cp_boot" ? cRailActiveBg : ((rowBootHelpMa.pressed || rowBootMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_boot"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -1562,7 +2280,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowBootMa; anchors.fill: parent
+                        id: rowBootHelpMa
+                        anchors.left: parent.left; anchors.right: rowBootMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("cp_boot")
+                    }
+
+                    MouseArea {
+                        id: rowBootMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (cpAutostart) {
@@ -1586,7 +2313,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled
                     width: parent.width; height: 90
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_mode" ? cRailActiveBg : (cpModeHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_mode"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpModeHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_mode") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -1672,7 +2401,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled && evFeatures
                     width: parent.width; height: 126
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_ev_pack" ? cRailActiveBg : (evPackHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_ev_pack"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: evPackHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_ev_pack") }
 
                     Row {
                         anchors.top: parent.top; anchors.topMargin: 14
@@ -1764,7 +2495,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled && evFeatures
                     width: parent.width; height: 90
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_ev_plug" ? cRailActiveBg : (evPlugHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_ev_plug"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: evPlugHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_ev_plug") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -1847,7 +2580,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled
                     width: parent.width; height: 90
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_ultra" ? cRailActiveBg : (cpUltraHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_ultra"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpUltraHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_ultra") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -1940,7 +2675,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled && cpUltraMode !== "off"
                     width: parent.width; height: 90
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_style" ? cRailActiveBg : (cpStyleHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_style"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpStyleHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_style") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2030,7 +2767,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled
                     width: parent.width; height: 90
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_dock" ? cRailActiveBg : (cpDockHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_dock"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpDockHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_dock") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2122,7 +2861,9 @@ Rectangle {
                 Rectangle {
                     visible: cpInstalled
                     width: parent.width; height: 90
-                    color: "transparent"
+                    color: appRoot.helpTopic === "cp_corners" ? cRailActiveBg : (cpCornersHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "cp_corners"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: cpCornersHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("cp_corners") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2207,7 +2948,8 @@ Rectangle {
                 // Row 3: Auto-Confirm Safety Disclaimer on boot
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowConfMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "skip_confirm" ? cRailActiveBg : ((rowConfHelpMa.pressed || rowConfMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "skip_confirm"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2260,7 +3002,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowConfMa; anchors.fill: parent
+                        id: rowConfHelpMa
+                        anchors.left: parent.left; anchors.right: rowConfMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("skip_confirm")
+                    }
+
+                    MouseArea {
+                        id: rowConfMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (confirmSkipEnabled) {
@@ -2283,7 +3034,8 @@ Rectangle {
                 // Row 3a2: Auto-open CarPlay / Android Auto on Boot
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowApOpenMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "auto_proj" ? cRailActiveBg : ((rowApOpenHelpMa.pressed || rowApOpenMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "auto_proj"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2336,7 +3088,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowApOpenMa; anchors.fill: parent
+                        id: rowApOpenHelpMa
+                        anchors.left: parent.left; anchors.right: rowApOpenMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("auto_proj")
+                    }
+
+                    MouseArea {
+                        id: rowApOpenMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (autoProjEnabled) {
@@ -2359,7 +3120,8 @@ Rectangle {
                 // Row 3b: Fast Boot (Navigation later + Home screen priority)
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowFbMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "fast_boot" ? cRailActiveBg : ((rowFbHelpMa.pressed || rowFbMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "fast_boot"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2412,7 +3174,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowFbMa; anchors.fill: parent
+                        id: rowFbHelpMa
+                        anchors.left: parent.left; anchors.right: rowFbMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("fast_boot")
+                    }
+
+                    MouseArea {
+                        id: rowFbMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (fastBootEnabled) {
@@ -2435,7 +3206,8 @@ Rectangle {
                 // Row 4: Block OTA Updates (keeps Bluelink & SOS working)
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowOtaMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "ota_block" ? cRailActiveBg : ((rowOtaHelpMa.pressed || rowOtaMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "ota_block"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2488,7 +3260,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowOtaMa; anchors.fill: parent
+                        id: rowOtaHelpMa
+                        anchors.left: parent.left; anchors.right: rowOtaMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("ota_block")
+                    }
+
+                    MouseArea {
+                        id: rowOtaMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (otaEnabled) {
@@ -2511,7 +3292,8 @@ Rectangle {
                 // Row 5: SSH Access
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowSshMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "ssh_access" ? cRailActiveBg : ((rowSshHelpMa.pressed || rowSshMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "ssh_access"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -2566,7 +3348,16 @@ Rectangle {
                     }
 
                     MouseArea {
-                        id: rowSshMa; anchors.fill: parent
+                        id: rowSshHelpMa
+                        anchors.left: parent.left; anchors.right: rowSshMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("ssh_access")
+                    }
+
+                    MouseArea {
+                        id: rowSshMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             if (sshRunning) {
@@ -2589,12 +3380,13 @@ Rectangle {
                 // Row 6: Quick link to Wi-Fi Networks
                 Rectangle {
                     width: parent.width; height: 90
-                    color: rowWifiMa.pressed ? cRowPressed : "transparent"
+                    color: appRoot.helpTopic === "wifi_jump" ? cRailActiveBg : ((rowWifiHelpMa.pressed || rowWifiMa.pressed) ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "wifi_jump"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left; anchors.leftMargin: 36
-                        anchors.right: wifiArrow.left; anchors.rightMargin: 24
+                        anchors.right: wifiArrowBtn.left; anchors.rightMargin: 24
                         spacing: 0
 
                         Text {
@@ -2619,18 +3411,34 @@ Rectangle {
                         }
                     }
 
-                    Text {
-                        id: wifiArrow
-                        anchors.right: parent.right; anchors.rightMargin: 42
+                    Rectangle {
+                        id: wifiArrowBtn
+                        anchors.right: parent.right; anchors.rightMargin: 36
                         anchors.verticalCenter: parent.verticalCenter
-                        text: ">"
-                        color: cTextSub
-                        font.family: "HKMC_FONT_B"
-                        font.pixelSize: 32
+                        width: 104; height: 50; radius: 12
+                        color: rowWifiMa.pressed ? cBtnPressed : cBtnBg
+                        border.color: rowWifiMa.pressed ? cAccent : cBtnBorder
+                        border.width: 1
+                        Text {
+                            anchors.centerIn: parent
+                            text: ">"
+                            color: rowWifiMa.pressed ? cAccent : cTextStrong
+                            font.family: "HKMC_FONT_B"
+                            font.pixelSize: 28
+                        }
                     }
 
                     MouseArea {
-                        id: rowWifiMa; anchors.fill: parent
+                        id: rowWifiHelpMa
+                        anchors.left: parent.left; anchors.right: rowWifiMa.left
+                        anchors.top: parent.top; anchors.bottom: parent.bottom
+                        onClicked: appRoot.selectHelp("wifi_jump")
+                    }
+
+                    MouseArea {
+                        id: rowWifiMa
+                        width: 168
+                        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                         onClicked: {
                             playBeep();
                             appRoot.currentTab = 4;
@@ -2652,6 +3460,7 @@ Rectangle {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
+                    visible: appRoot.helpTopic === ""
                     anchors.top: parent.top; anchors.topMargin: 22
                     anchors.left: parent.left; anchors.leftMargin: 36
                     anchors.right: parent.right; anchors.rightMargin: 36
@@ -2789,9 +3598,18 @@ Rectangle {
                             }
                         }
                     }
+                    Text {
+                        width: parent.width
+                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                        color: cTextSub
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(18)
+                        wrapMode: Text.WordWrap
+                    }
                 }
 
                 Row {
+                    visible: appRoot.helpTopic === ""
                     anchors.left: parent.left; anchors.leftMargin: 36
                     anchors.right: parent.right; anchors.rightMargin: 36
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 28
@@ -2845,6 +3663,13 @@ Rectangle {
                         }
                     }
                 }
+
+                Loader {
+                    anchors.fill: parent
+                    active: appRoot.helpTopic !== ""
+                    visible: active
+                    sourceComponent: helpDetailComp
+                }
             }
         }
 
@@ -2870,7 +3695,7 @@ Rectangle {
 
                         Repeater {
                             model: [
-                                { title: tr("Ignition Auto-Heat") },
+                                { title: tr("Ignition & °C") },
                                 { title: tr("Bluelink Climate") }
                             ]
                             delegate: Rectangle {
@@ -2894,6 +3719,7 @@ Rectangle {
                                     onClicked: {
                                         playBeep();
                                         if (appRoot.ahThreshDirty) appRoot.flushAhThresholds(null);
+                                        if (appRoot.rcDurDirty) appRoot.flushRcDuration(null);
                                         appRoot.climateSubTab = index;
                                     }
                                 }
@@ -2924,7 +3750,9 @@ Rectangle {
                     // Row 1b: Auto-Heat Seats & Steering Wheel on Ignition
                     Rectangle {
                         width: parent.width; height: 444
-                        color: "transparent"
+                        color: appRoot.helpTopic === "ah_main" ? cRailActiveBg : (ahMainHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "ah_main"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: ahMainHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("ah_main") }
 
                         Row {
                             anchors.top: parent.top; anchors.topMargin: 14
@@ -2942,12 +3770,18 @@ Rectangle {
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - ahTitleText.width - 14
-                                text: ahEnabled
-                                      ? ((ahDrv === "off" && ahWheel === "off" && ahPas === "off" && ahRl === "off" && ahRr === "off" && ahDriverOnly !== "off")
-                                         ? tr("Solo climate active (last: %1)", ahLastEvent)
-                                         : tr("Active below %1°C (last: %2)", ahMaxActiveT1, ahLastEvent))
+                                text: (ahEnabled || ahVentIgn !== "off")
+                                      ? ((ahDrv === "off" && ahWheel === "off" && ahPas === "off" && ahRl === "off" && ahRr === "off")
+                                         ? (ahVentIgn !== "off"
+                                            ? tr("Seat Cool ≥ %1°C (last: %2)", ahVentT1, ahLastEvent)
+                                            : (ahDriverOnly !== "off"
+                                               ? tr("Solo climate active (last: %1)", ahLastEvent)
+                                               : tr("Active below %1°C (last: %2)", ahMaxActiveT1, ahLastEvent)))
+                                         : (ahVentIgn !== "off"
+                                            ? tr("Heat < %1°C · Cool ≥ %2°C (last: %3)", ahMaxActiveT1, ahVentT1, ahLastEvent)
+                                            : tr("Active below %1°C (last: %2)", ahMaxActiveT1, ahLastEvent)))
                                       : tr("Off — auto-heats seats & wheel on cold startup")
-                                color: ahEnabled ? cAccent : cTextSub
+                                color: (ahEnabled || ahVentIgn !== "off") ? cAccent : cTextSub
                                 font.family: "HKMC_FONT_R"
                                 font.pixelSize: fs(19)
                                 fontSizeMode: Text.HorizontalFit
@@ -2971,7 +3805,7 @@ Rectangle {
                                             val: "preset=off",
                                             label: tr("Off"),
                                             w: 96,
-                                            sel: !appRoot.ahEnabled
+                                            sel: (!appRoot.ahEnabled && appRoot.ahVentIgn === "off")
                                         },
                                         {
                                             val: "preset=driver",
@@ -3147,19 +3981,20 @@ Rectangle {
                             }
                         }
 
-                        // Seat Threshold Scope Selector (All Seats vs per-seat Low / Med / High)
+                        // Seat Threshold Scope Selector (All Seats vs per-seat Low / Med / High + Seat Cool)
                         Row {
                             x: 36; y: 310
                             width: parent.width - 68
-                            spacing: 8
+                            spacing: 6
 
                             Repeater {
                                 model: [
-                                    { z: "all", lbl: tr("All Seats"), w: 178 },
-                                    { z: "drv", lbl: tr("Driver"),    w: 168 },
-                                    { z: "pas", lbl: tr("Passenger"), w: 168 },
-                                    { z: "rl",  lbl: tr("Rear L"),    w: 168 },
-                                    { z: "rr",  lbl: tr("Rear R"),    w: 168 }
+                                    { z: "all",  lbl: tr("All Seats"), w: 148 },
+                                    { z: "drv",  lbl: tr("Driver"),    w: 138 },
+                                    { z: "pas",  lbl: tr("Passenger"), w: 152 },
+                                    { z: "rl",   lbl: tr("Rear L"),    w: 132 },
+                                    { z: "rr",   lbl: tr("Rear R"),    w: 132 },
+                                    { z: "vent", lbl: tr("Seat Cool"), w: 150 }
                                 ]
                                 delegate: Rectangle {
                                     width: modelData.w; height: 44; radius: 10
@@ -3195,13 +4030,104 @@ Rectangle {
                         // - All Seats / Driver: Low, Med, High, Wheel (4 steppers)
                         // - Passenger:          Low, Med, High        (3 steppers; no steering wheel)
                         // - Rear L / Rear R:    Low, High             (2 steppers; 2-stage rear heaters, no wheel)
+                        // - Seat Cool:          Ignition mode + Low, Med, High (≥ °C)
                         Row {
                             x: 36; y: 366
                             width: parent.width - 68
-                            spacing: 12
+                            spacing: appRoot.ahThreshZone === "vent" ? 10 : 12
+
+                            Rectangle {
+                                visible: appRoot.ahThreshZone === "vent"
+                                width: 242; height: 58; radius: 11
+                                color: cCardBg
+                                border.color: appRoot.ahVentIgn !== "off" ? cAccent : cDividerStrong
+                                border.width: 1
+
+                                Rectangle {
+                                    anchors.left: parent.left; anchors.leftMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 44; height: 46; radius: 8
+                                    color: vIgnPrevMa.pressed ? cBtnPressed : cBtnBg
+                                    border.color: vIgnPrevMa.pressed ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "‹"
+                                        color: cTextStrong
+                                        font.family: "HKMC_FONT_B"; font.pixelSize: 28
+                                    }
+                                    MouseArea {
+                                        id: vIgnPrevMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.applyVentIgnMode(appRoot.stepVentIgnMode(appRoot.ahVentIgn, -1));
+                                        }
+                                    }
+                                }
+
+                                Column {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 104
+                                    spacing: 0
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: tr("On Ignition")
+                                        color: cTextSub
+                                        font.family: "HKMC_FONT_R"; font.pixelSize: fs(15)
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: appRoot.ventIgnModeLabel(appRoot.ahVentIgn)
+                                        color: appRoot.ahVentIgn !== "off" ? cAccent : cTextStrong
+                                        font.family: "HKMC_FONT_B"; font.pixelSize: fs(19)
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.left: parent.left; anchors.leftMargin: 52
+                                    anchors.right: parent.right; anchors.rightMargin: 52
+                                    anchors.top: parent.top; anchors.bottom: parent.bottom
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.applyVentIgnMode(appRoot.stepVentIgnMode(appRoot.ahVentIgn, 1));
+                                    }
+                                }
+
+                                Rectangle {
+                                    anchors.right: parent.right; anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 44; height: 46; radius: 8
+                                    color: vIgnNextMa.pressed ? cBtnPressed : cBtnBg
+                                    border.color: vIgnNextMa.pressed ? cAccent : cBtnBorder
+                                    border.width: 1
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "›"
+                                        color: cTextStrong
+                                        font.family: "HKMC_FONT_B"; font.pixelSize: 28
+                                    }
+                                    MouseArea {
+                                        id: vIgnNextMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.applyVentIgnMode(appRoot.stepVentIgnMode(appRoot.ahVentIgn, 1));
+                                        }
+                                    }
+                                }
+                            }
 
                             Repeater {
-                                model: (appRoot.ahThreshZone === "rl" || appRoot.ahThreshZone === "rr") ? [
+                                model: (appRoot.ahThreshZone === "vent") ? [
+                                    { key: "vent_t1", title: tr("Low"),  w: 202, val: appRoot.ahVentT1, isVent: true },
+                                    { key: "vent_t2", title: tr("Med"),  w: 202, val: appRoot.ahVentT2, isVent: true },
+                                    { key: "vent_t3", title: tr("High"), w: 202, val: appRoot.ahVentT3, isVent: true }
+                                ] : (appRoot.ahThreshZone === "rl" || appRoot.ahThreshZone === "rr") ? [
                                     {
                                         key: appRoot.ahThreshZone + "_t1",
                                         title: tr("Low"),
@@ -3285,7 +4211,7 @@ Rectangle {
                                         Text {
                                             width: parent.width
                                             horizontalAlignment: Text.AlignHCenter
-                                            text: "< " + tStepCard.tItem.val + "°C"
+                                            text: (tStepCard.tItem.isVent ? "≥ " : "< ") + tStepCard.tItem.val + "°C"
                                             color: cTextStrong
                                             font.family: "HKMC_FONT_B"; font.pixelSize: fs(20)
                                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 16
@@ -3343,7 +4269,9 @@ Rectangle {
                         // 1. Summer Vent-Only Mode (Off / Smart / Always)
                         Rectangle {
                             width: parent.width; height: 108
-                            color: "transparent"
+                            color: appRoot.helpTopic === "rc_vent_only" ? cRailActiveBg : (rcVoHelpMa.pressed ? cRowPressed : "transparent")
+                            Rectangle { visible: appRoot.helpTopic === "rc_vent_only"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                            MouseArea { id: rcVoHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("rc_vent_only") }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3360,10 +4288,10 @@ Rectangle {
                                 }
                                 Text {
                                     text: rcVentOnly === "always"
-                                          ? tr("Always — fresh-air fan only (A/C & heater off unless defrost)")
+                                          ? tr("Always — fresh-air fan only on every start (A/C & heater off unless Defrost)")
                                           : (rcVentOnly === "smart"
-                                             ? tr("Smart — fresh-air fan on mild starts; keeps Max Cool (LO) & heat")
-                                             : tr("Off — stock Bluelink A/C and heat control"))
+                                             ? tr("Smart — fan-only on normal starts; keeps A/C on LO (17°C) & heat on Heat/Defrost")
+                                             : tr("Off — standard Bluelink A/C cooling and cabin heating"))
                                     color: rcVentOnly !== "off" ? cAccent : cTextSub
                                     font.family: "HKMC_FONT_R"
                                     font.pixelSize: fs(19)
@@ -3427,7 +4355,9 @@ Rectangle {
                         // 2. Air Intake / Recirculation Override
                         Rectangle {
                             width: parent.width; height: 108
-                            color: "transparent"
+                            color: appRoot.helpTopic === "rc_recirc" ? cRailActiveBg : (rcRecHelpMa.pressed ? cRowPressed : "transparent")
+                            Rectangle { visible: appRoot.helpTopic === "rc_recirc"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                            MouseArea { id: rcRecHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("rc_recirc") }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3511,7 +4441,9 @@ Rectangle {
                         // 3. Remote Climate: Heated Front Seats (cold starts)
                         Rectangle {
                             width: parent.width; height: 108
-                            color: "transparent"
+                            color: appRoot.helpTopic === "rc_seat_heat" ? cRailActiveBg : (rcShHelpMa.pressed ? cRowPressed : "transparent")
+                            Rectangle { visible: appRoot.helpTopic === "rc_seat_heat"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                            MouseArea { id: rcShHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("rc_seat_heat") }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3527,9 +4459,11 @@ Rectangle {
                                     height: 38; verticalAlignment: Text.AlignVCenter
                                 }
                                 Text {
-                                    text: rcSeats !== "off"
-                                          ? (tr("Auto-heats front seats (level %1) on cold Bluelink start", seatLevelLabel(rcSeats)))
-                                          : tr("Off — leave Bluelink remote seat heating off")
+                                    text: rcSeats === "auto"
+                                          ? tr("Auto (< %1°C) — uses your Driver & Passenger temperature thresholds", Math.max(ahDrvT1, ahPasT1))
+                                          : (rcSeats !== "off"
+                                             ? (tr("Auto-heats front seats (level %1) on cold Bluelink start", seatLevelLabel(rcSeats)))
+                                             : tr("Off — leave Bluelink remote seat heating off"))
                                     color: rcSeats !== "off" ? cAccent : cTextSub
                                     font.family: "HKMC_FONT_R"
                                     font.pixelSize: fs(19)
@@ -3545,17 +4479,18 @@ Rectangle {
                                 id: rcSegRow
                                 anchors.right: parent.right; anchors.rightMargin: 32
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: 8
+                                spacing: 6
 
                                 Repeater {
                                     model: [
-                                        { val: "off", label: "Off" },
-                                        { val: "6",   label: tr("Low") },
-                                        { val: "7",   label: tr("Med") },
-                                        { val: "8",   label: tr("High") }
+                                        { val: "off",  label: "Off",         w: 70 },
+                                        { val: "auto", label: tr("Auto °C"), w: 104 },
+                                        { val: "6",    label: tr("Low"),     w: 74 },
+                                        { val: "7",    label: tr("Med"),     w: 74 },
+                                        { val: "8",    label: tr("High"),    w: 78 }
                                     ]
                                     delegate: Rectangle {
-                                        width: 84; height: 54; radius: 12
+                                        width: modelData.w; height: 54; radius: 12
                                         property bool sel: appRoot.rcSeats === modelData.val
                                         color: sel ? cAccent : (rcLvlMa.pressed ? cBtnPressed : cBtnBg)
                                         border.color: sel ? cAccent : cBtnBorder
@@ -3595,7 +4530,9 @@ Rectangle {
                         // 4. Remote Climate: Ventilated Front Seats (cooling / Vent-Only starts)
                         Rectangle {
                             width: parent.width; height: 108
-                            color: "transparent"
+                            color: appRoot.helpTopic === "rc_seat_vent" ? cRailActiveBg : (rcSvHelpMa.pressed ? cRowPressed : "transparent")
+                            Rectangle { visible: appRoot.helpTopic === "rc_seat_vent"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                            MouseArea { id: rcSvHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("rc_seat_vent") }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3611,9 +4548,11 @@ Rectangle {
                                     height: 38; verticalAlignment: Text.AlignVCenter
                                 }
                                 Text {
-                                    text: rcSeatsVent !== "off"
-                                          ? tr("Cools front seats (level %1) on summer / Vent-Only start", seatLevelLabel(rcSeatsVent))
-                                          : tr("Off — leave front seat ventilation off during remote climate")
+                                    text: rcSeatsVent === "auto"
+                                          ? tr("Auto (≥ %1°C) — uses your Seat Cool temperature thresholds", ahVentT1)
+                                          : (rcSeatsVent !== "off"
+                                             ? tr("Cools front seats (level %1) on summer / Vent-Only start", seatLevelLabel(rcSeatsVent))
+                                             : tr("Off — leave front seat ventilation off during remote climate"))
                                     color: rcSeatsVent !== "off" ? cAccent : cTextSub
                                     font.family: "HKMC_FONT_R"
                                     font.pixelSize: fs(19)
@@ -3629,17 +4568,18 @@ Rectangle {
                                 id: rcVentSeatRow
                                 anchors.right: parent.right; anchors.rightMargin: 32
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: 8
+                                spacing: 6
 
                                 Repeater {
                                     model: [
-                                        { val: "off", label: "Off" },
-                                        { val: "3",   label: tr("Low") },
-                                        { val: "4",   label: tr("Med") },
-                                        { val: "5",   label: tr("High") }
+                                        { val: "off",  label: "Off",         w: 70 },
+                                        { val: "auto", label: tr("Auto °C"), w: 104 },
+                                        { val: "3",    label: tr("Low"),     w: 74 },
+                                        { val: "4",    label: tr("Med"),     w: 74 },
+                                        { val: "5",    label: tr("High"),    w: 78 }
                                     ]
                                     delegate: Rectangle {
-                                        width: 84; height: 54; radius: 12
+                                        width: modelData.w; height: 54; radius: 12
                                         property bool sel: appRoot.rcSeatsVent === modelData.val
                                         color: sel ? cAccent : (rcVstMa.pressed ? cBtnPressed : cBtnBg)
                                         border.color: sel ? cAccent : cBtnBorder
@@ -3676,11 +4616,13 @@ Rectangle {
                             }
                         }
 
-                        // 5. Climatization Time (Min / Max 5..45 min)
+                        // 5. Climatization Time (Min / Max 15 min .. 24 h)
                         Rectangle {
                             visible: evFeatures
                             width: parent.width; height: 114
-                            color: "transparent"
+                            color: appRoot.helpTopic === "rc_duration" ? cRailActiveBg : (rcDurHelpMa.pressed ? cRowPressed : "transparent")
+                            Rectangle { visible: appRoot.helpTopic === "rc_duration"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                            MouseArea { id: rcDurHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("rc_duration") }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3697,8 +4639,10 @@ Rectangle {
                                 }
                                 Text {
                                     text: (rcMinMin === 15 && rcMaxMin === 15)
-                                          ? tr("Stock 15 min — adjust Min/Max to stop early or auto-extend")
-                                          : tr("Runs at least %1 min, up to %2 min until cabin settles", rcMinMin, rcMaxMin)
+                                          ? tr("Stock 15 min — adjust Min/Max up to 24 h (set Min = Max for fixed time)")
+                                          : ((rcMinMin === rcMaxMin)
+                                             ? tr("Fixed %1 — runs full duration without stopping early", formatRcMin(rcMinMin))
+                                             : tr("Runs at least %1, up to %2 until cabin settles", formatRcMin(rcMinMin), formatRcMin(rcMaxMin)))
                                     color: (rcMinMin !== 15 || rcMaxMin !== 15) ? cAccent : cTextSub
                                     font.family: "HKMC_FONT_R"
                                     font.pixelSize: fs(19)
@@ -3720,7 +4664,7 @@ Rectangle {
                                 Rectangle {
                                     width: 192; height: 60; radius: 11
                                     color: cCardBg
-                                    border.color: cDividerStrong; border.width: 1
+                                    border.color: appRoot.rcDurDirty ? cAccent : cDividerStrong; border.width: 1
 
                                     Rectangle {
                                         anchors.left: parent.left; anchors.leftMargin: 6
@@ -3728,23 +4672,20 @@ Rectangle {
                                         width: 44; height: 46; radius: 8
                                         color: rcMinDecMa.pressed ? cBtnPressed : cBtnBg
                                         border.color: rcMinDecMa.pressed ? cAccent : cBtnBorder; border.width: 1
-                                        opacity: appRoot.rcMinMin > 5 ? 1.0 : 0.45
+                                        opacity: 1.0
                                         Text { anchors.centerIn: parent; text: "−"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
                                         MouseArea {
                                             id: rcMinDecMa; anchors.fill: parent
-                                            enabled: appRoot.rcMinMin > 5
                                             onClicked: {
                                                 playBeep();
-                                                var nm = Math.max(5, appRoot.rcMinMin - 5);
-                                                runAction(tr("Updating remote climate duration..."),
-                                                    "/api/rclimate/set", "extra=min_min=" + nm + ",max_min=" + Math.max(nm, appRoot.rcMaxMin));
+                                                appRoot.adjustRcDuration("min", -1);
                                             }
                                         }
                                     }
                                     Column {
                                         anchors.centerIn: parent; width: parent.width - 104; spacing: 0
                                         Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: tr("Min"); color: cTextSub; font.family: "HKMC_FONT_R"; font.pixelSize: fs(16) }
-                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: appRoot.rcMinMin + " min"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15 }
+                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: appRoot.formatRcMin(appRoot.rcMinMin); color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15 }
                                     }
                                     Rectangle {
                                         anchors.right: parent.right; anchors.rightMargin: 6
@@ -3752,17 +4693,13 @@ Rectangle {
                                         width: 44; height: 46; radius: 8
                                         color: rcMinIncMa.pressed ? cBtnPressed : cBtnBg
                                         border.color: rcMinIncMa.pressed ? cAccent : cBtnBorder; border.width: 1
-                                        opacity: appRoot.rcMinMin < 45 ? 1.0 : 0.45
+                                        opacity: 1.0
                                         Text { anchors.centerIn: parent; text: "+"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
                                         MouseArea {
                                             id: rcMinIncMa; anchors.fill: parent
-                                            enabled: appRoot.rcMinMin < 45
                                             onClicked: {
                                                 playBeep();
-                                                var nm = Math.min(45, appRoot.rcMinMin + 5);
-                                                var nx = Math.max(nm, appRoot.rcMaxMin);
-                                                runAction(tr("Updating remote climate duration..."),
-                                                    "/api/rclimate/set", "extra=min_min=" + nm + ",max_min=" + nx);
+                                                appRoot.adjustRcDuration("min", 1);
                                             }
                                         }
                                     }
@@ -3772,7 +4709,7 @@ Rectangle {
                                 Rectangle {
                                     width: 192; height: 60; radius: 11
                                     color: cCardBg
-                                    border.color: cDividerStrong; border.width: 1
+                                    border.color: appRoot.rcDurDirty ? cAccent : cDividerStrong; border.width: 1
 
                                     Rectangle {
                                         anchors.left: parent.left; anchors.leftMargin: 6
@@ -3780,24 +4717,20 @@ Rectangle {
                                         width: 44; height: 46; radius: 8
                                         color: rcMaxDecMa.pressed ? cBtnPressed : cBtnBg
                                         border.color: rcMaxDecMa.pressed ? cAccent : cBtnBorder; border.width: 1
-                                        opacity: appRoot.rcMaxMin > 5 ? 1.0 : 0.45
+                                        opacity: 1.0
                                         Text { anchors.centerIn: parent; text: "−"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
                                         MouseArea {
                                             id: rcMaxDecMa; anchors.fill: parent
-                                            enabled: appRoot.rcMaxMin > 5
                                             onClicked: {
                                                 playBeep();
-                                                var nx = Math.max(5, appRoot.rcMaxMin - 5);
-                                                var nm = Math.min(appRoot.rcMinMin, nx);
-                                                runAction(tr("Updating remote climate duration..."),
-                                                    "/api/rclimate/set", "extra=min_min=" + nm + ",max_min=" + nx);
+                                                appRoot.adjustRcDuration("max", -1);
                                             }
                                         }
                                     }
                                     Column {
                                         anchors.centerIn: parent; width: parent.width - 104; spacing: 0
                                         Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: tr("Max"); color: cTextSub; font.family: "HKMC_FONT_R"; font.pixelSize: fs(16) }
-                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: appRoot.rcMaxMin + " min"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15 }
+                                        Text { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: appRoot.formatRcMin(appRoot.rcMaxMin); color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: fs(20); fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15 }
                                     }
                                     Rectangle {
                                         anchors.right: parent.right; anchors.rightMargin: 6
@@ -3805,16 +4738,13 @@ Rectangle {
                                         width: 44; height: 46; radius: 8
                                         color: rcMaxIncMa.pressed ? cBtnPressed : cBtnBg
                                         border.color: rcMaxIncMa.pressed ? cAccent : cBtnBorder; border.width: 1
-                                        opacity: appRoot.rcMaxMin < 45 ? 1.0 : 0.45
+                                        opacity: 1.0
                                         Text { anchors.centerIn: parent; text: "+"; color: cTextStrong; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
                                         MouseArea {
                                             id: rcMaxIncMa; anchors.fill: parent
-                                            enabled: appRoot.rcMaxMin < 45
                                             onClicked: {
                                                 playBeep();
-                                                var nx = Math.min(45, appRoot.rcMaxMin + 5);
-                                                runAction(tr("Updating remote climate duration..."),
-                                                    "/api/rclimate/set", "extra=min_min=" + appRoot.rcMinMin + ",max_min=" + nx);
+                                                appRoot.adjustRcDuration("max", 1);
                                             }
                                         }
                                     }
@@ -3831,7 +4761,8 @@ Rectangle {
                         // 6. Remote Climate DLT Logging Toggle
                         Rectangle {
                             width: parent.width; height: 92
-                            color: rowRcLogMa.pressed ? cRowPressed : "transparent"
+                            color: appRoot.helpTopic === "rc_log" ? cRailActiveBg : ((rowRcLogHelpMa.pressed || rowRcLogMa.pressed) ? cRowPressed : "transparent")
+                            Rectangle { visible: appRoot.helpTopic === "rc_log"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                             Column {
                                 anchors.verticalCenter: parent.verticalCenter
@@ -3878,7 +4809,16 @@ Rectangle {
                             }
 
                             MouseArea {
-                                id: rowRcLogMa; anchors.fill: parent
+                                id: rowRcLogHelpMa
+                                anchors.left: parent.left; anchors.right: rowRcLogMa.left
+                                anchors.top: parent.top; anchors.bottom: parent.bottom
+                                onClicked: appRoot.selectHelp("rc_log")
+                            }
+
+                            MouseArea {
+                                id: rowRcLogMa
+                                width: 168
+                                anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                                 onClicked: {
                                     playBeep();
                                     runAction(
@@ -3902,10 +4842,11 @@ Rectangle {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
+                    visible: appRoot.helpTopic === ""
                     anchors.top: parent.top; anchors.topMargin: 18
                     anchors.left: parent.left; anchors.leftMargin: 32
                     anchors.right: parent.right; anchors.rightMargin: 32
-                    spacing: 14
+                    spacing: 12
 
                     Text {
                         text: tr("Climate Services Status")
@@ -3929,12 +4870,12 @@ Rectangle {
 
                             Repeater {
                                 model: [
-                                    { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: ahEnabled },
+                                    { k: tr("Ignition auto-heat"), v: autoHeatStatusLabel(), hi: (ahEnabled || ahVentIgn !== "off") },
                                     { k: tr("Summer Vent-Only"), v: ventOnlyModeLabel(rcVentOnly), hi: rcVentOnly !== "off" },
                                     { k: tr("Air intake"), v: recircModeLabel(rcRecirc), hi: rcRecirc !== "stock" },
                                     { k: tr("Remote seat heat"), v: seatLevelLabel(rcSeats), hi: rcSeats !== "off" },
                                     { k: tr("Remote seat vent"), v: seatLevelLabel(rcSeatsVent), hi: rcSeatsVent !== "off" },
-                                    { ev: true, k: tr("Climatization time"), v: rcMinMin + "–" + rcMaxMin + " min", hi: (rcMinMin !== 15 || rcMaxMin !== 15) },
+                                    { ev: true, k: tr("Climatization time"), v: (rcMinMin === rcMaxMin) ? formatRcMin(rcMinMin) : (formatRcMin(rcMinMin) + " – " + formatRcMin(rcMaxMin)), hi: (rcMinMin !== 15 || rcMaxMin !== 15) },
                                     { k: tr("Remote climate log"), v: rcLogEnabled ? "ON" : "Off", hi: rcLogEnabled }
                                 ].filter(function(o) { return evFeatures || !o.ev; })
                                 delegate: Row {
@@ -3968,9 +4909,25 @@ Rectangle {
                         color: cText
                         font.family: "HKMC_FONT_R"
                         font.pixelSize: fs(20)
-                        lineHeightMode: Text.FixedHeight; lineHeight: 30
+                        lineHeightMode: Text.FixedHeight; lineHeight: 28
                         wrapMode: Text.WordWrap
                     }
+
+                    Text {
+                        width: parent.width
+                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                        color: cTextSub
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(18)
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    active: appRoot.helpTopic !== ""
+                    visible: active
+                    sourceComponent: helpDetailComp
                 }
             }
         }
@@ -3997,7 +4954,8 @@ Rectangle {
                     Rectangle {
                         visible: evFeatures
                         width: parent.width; height: 112
-                        color: rowPcMa.pressed ? cRowPressed : "transparent"
+                        color: appRoot.helpTopic === "precond" ? cRailActiveBg : ((rowPcHelpMa.pressed || rowPcMa.pressed) ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "precond"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
@@ -4050,7 +5008,16 @@ Rectangle {
                         }
 
                         MouseArea {
-                            id: rowPcMa; anchors.fill: parent
+                            id: rowPcHelpMa
+                            anchors.left: parent.left; anchors.right: rowPcMa.left
+                            anchors.top: parent.top; anchors.bottom: parent.bottom
+                            onClicked: appRoot.selectHelp("precond")
+                        }
+
+                        MouseArea {
+                            id: rowPcMa
+                            width: 168
+                            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                             onClicked: {
                                 playBeep();
                                 if (precondRunning) {
@@ -4073,7 +5040,9 @@ Rectangle {
                     // Row 4a: Physical Console Star (★) Button Remap
                     Rectangle {
                         width: parent.width; height: 126
-                        color: "transparent"
+                        color: appRoot.helpTopic === "star_console" ? cRailActiveBg : (starConsHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "star_console"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: starConsHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("star_console") }
 
                         Row {
                             anchors.top: parent.top; anchors.topMargin: 14
@@ -4158,7 +5127,9 @@ Rectangle {
                     // Row 4b: Steering-Wheel Star (★) Button Remap
                     Rectangle {
                         width: parent.width; height: 126
-                        color: "transparent"
+                        color: appRoot.helpTopic === "star_wheel" ? cRailActiveBg : (starWheelHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "star_wheel"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: starWheelHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("star_wheel") }
 
                         Row {
                             anchors.top: parent.top; anchors.topMargin: 14
@@ -4243,7 +5214,8 @@ Rectangle {
                     // Row 5: Top Status Bar Quick-Action Buttons
                     Rectangle {
                         width: parent.width; height: 112
-                        color: rowSbMa.pressed ? cRowPressed : "transparent"
+                        color: appRoot.helpTopic === "statusbar" ? cRailActiveBg : ((rowSbHelpMa.pressed || rowSbMa.pressed) ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "statusbar"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
@@ -4298,7 +5270,16 @@ Rectangle {
                         }
 
                         MouseArea {
-                            id: rowSbMa; anchors.fill: parent
+                            id: rowSbHelpMa
+                            anchors.left: parent.left; anchors.right: rowSbMa.left
+                            anchors.top: parent.top; anchors.bottom: parent.bottom
+                            onClicked: appRoot.selectHelp("statusbar")
+                        }
+
+                        MouseArea {
+                            id: rowSbMa
+                            width: 168
+                            anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
                             onClicked: {
                                 playBeep();
                                 if (statusBarEnabled) {
@@ -4321,7 +5302,9 @@ Rectangle {
                     Rectangle {
                         visible: evFeatures
                         width: parent.width; height: 112
-                        color: "transparent"
+                        color: appRoot.helpTopic === "evpanel" ? cRailActiveBg : (evPanelHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "evpanel"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: evPanelHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("evpanel") }
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
@@ -4415,7 +5398,9 @@ Rectangle {
                     // Row 6: EU UNECE Speed Limit Info on Ignition (SLI)
                     Rectangle {
                         width: parent.width; height: 112
-                        color: "transparent"
+                        color: appRoot.helpTopic === "sli" ? cRailActiveBg : (sliHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "sli"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: sliHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("sli") }
 
                         Column {
                             anchors.verticalCenter: parent.verticalCenter
@@ -4534,6 +5519,7 @@ Rectangle {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
+                    visible: appRoot.helpTopic === ""
                     anchors.top: parent.top; anchors.topMargin: 18
                     anchors.left: parent.left; anchors.leftMargin: 32
                     anchors.right: parent.right; anchors.rightMargin: 32
@@ -4606,9 +5592,19 @@ Rectangle {
                         lineHeightMode: Text.FixedHeight; lineHeight: 23
                         wrapMode: Text.WordWrap
                     }
+                    Text {
+                        visible: !evFeatures
+                        width: parent.width
+                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                        color: cTextSub
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(18)
+                        wrapMode: Text.WordWrap
+                    }
                 }
 
                 Row {
+                    visible: appRoot.helpTopic === ""
                     anchors.left: parent.left; anchors.leftMargin: 32
                     anchors.right: parent.right; anchors.rightMargin: 32
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 22
@@ -4667,6 +5663,13 @@ Rectangle {
                             }
                         }
                     }
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    active: appRoot.helpTopic !== ""
+                    visible: active
+                    sourceComponent: helpDetailComp
                 }
             }
         }
@@ -6215,8 +7218,10 @@ Rectangle {
                 x: 0; y: 0; width: 950; height: parent.height
 
                 // Section Title
-                Item {
+                Rectangle {
                     width: parent.width; height: 72
+                    color: appRoot.helpTopic === "lang" ? cRailActiveBg : (langHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "lang"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
                     Text {
                         anchors.left: parent.left; anchors.leftMargin: 36
                         anchors.verticalCenter: parent.verticalCenter
@@ -6230,6 +7235,7 @@ Rectangle {
                         anchors.leftMargin: 32; anchors.rightMargin: 32
                         height: 1; color: cDividerStrong
                     }
+                    MouseArea { id: langHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("lang") }
                 }
 
                 // Languages (I18n.languages) in two columns; fits 6 entries without scrolling, scrolls beyond 6
@@ -6301,7 +7307,9 @@ Rectangle {
                 // Vehicle Type: detected by itself; the buttons override it
                 Rectangle {
                     width: parent.width; height: 104
-                    color: "transparent"
+                    color: appRoot.helpTopic === "vehicle_type" ? cRailActiveBg : (vehTypeHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "vehicle_type"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: vehTypeHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("vehicle_type") }
 
                     Column {
                         anchors.verticalCenter: parent.verticalCenter
@@ -6380,8 +7388,11 @@ Rectangle {
                 }
 
                 // App & System Info Row
-                Item {
+                Rectangle {
                     width: parent.width; height: 134
+                    color: appRoot.helpTopic === "sys_info" ? cRailActiveBg : (sysInfoHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "sys_info"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: sysInfoHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("sys_info") }
 
                     Column {
                         anchors.left: parent.left; anchors.leftMargin: 36
@@ -6427,10 +7438,11 @@ Rectangle {
                 x: 951; y: 0; width: 589; height: parent.height
 
                 Column {
+                    visible: appRoot.helpTopic === ""
                     anchors.top: parent.top; anchors.topMargin: 22
                     anchors.left: parent.left; anchors.leftMargin: 36
                     anchors.right: parent.right; anchors.rightMargin: 36
-                    spacing: 12
+                    spacing: 16
 
                     Text {
                         text: tr("App Preferences")
@@ -6449,6 +7461,22 @@ Rectangle {
                         lineHeightMode: Text.FixedHeight; lineHeight: 37
                         wrapMode: Text.WordWrap
                     }
+
+                    Text {
+                        width: parent.width
+                        text: tr("Tip: Tap any setting name on the left for a detailed option guide.")
+                        color: cTextSub
+                        font.family: "HKMC_FONT_R"
+                        font.pixelSize: fs(19)
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    active: appRoot.helpTopic !== ""
+                    visible: active
+                    sourceComponent: helpDetailComp
                 }
             }
         }

@@ -14,9 +14,11 @@ FEED="$TMP/feed.txt"
 mkdir -p "$BASE/bin" "$BASE/logs" "$RUNDIR" "$DLTDIR"
 
 cp "$ROOT/backend/ioniq-rclimate.sh" "$BASE/bin/"
+cp "$ROOT/backend/ioniq-autoheat.sh" "$BASE/bin/"
 cp "$ROOT/backend/ioniq-autoproj.sh" "$BASE/bin/"
 cp "$ROOT/backend/ioniqapp-ctl.sh" "$BASE/bin/"
 cp "$ROOT/backend/ioniq-lang.sh" "$BASE/bin/"
+cp "$ROOT/backend/ioniq-vehicle.sh" "$BASE/bin/"
 cp "$ROOT/backend/lang_"*.txt "$BASE/bin/"
 chmod 755 "$BASE/bin/"*.sh
 
@@ -108,5 +110,70 @@ case "$J_ON" in
     *) fail "unexpected autoproj on json: $J_ON" ;;
 esac
 /bin/sh "$BASE/bin/ioniq-autoproj.sh" disable >/dev/null
+
+# 7. Test 24-hour (1440 min -> extend:"95") + seats_heat=auto + seats_vent=auto & ioniqapp-ctl.sh status fast-path JSON
+IQ_ACTION=rclimate_set IQ_EXTRA="seats_heat=auto,seats_vent=auto,vent_only=off,recirc=stock,min_min=1440,max_min=1440" \
+    /bin/sh "$BASE/bin/ioniqapp-ctl.sh" >/dev/null
+J24=$(/bin/sh "$BASE/bin/ioniq-rclimate.sh" json)
+case "$J24" in
+    *'"seats_heat":"auto"'*'"seats_vent":"auto"'*'"min_min":1440'*'"max_min":1440'*'"extend":"95"'*) ;;
+    *) fail "unexpected 24h rclimate json: $J24" ;;
+esac
+
+IQ_ACTION=autoheat_set IQ_EXTRA="drv=auto,pas=door,wheel=auto,t_wheel=8,drv_t1=10,drv_t2=5,drv_t3=0,pas_t1=7,pas_t2=3,pas_t3=-2,vent_ign=door,vent_t1=22,vent_t2=26,vent_t3=30" \
+    /bin/sh "$BASE/bin/ioniqapp-ctl.sh" >/dev/null
+
+ST_JSON=$(IQ_ACTION=status /bin/sh "$BASE/bin/ioniqapp-ctl.sh")
+case "$ST_JSON" in
+    *'"vent_ign":"door"'*'"vent_t1":22'*'"vent_t2":26'*'"vent_t3":30'*'"rclimate":{"seats":"auto","seats_heat":"auto","seats_vent":"auto"'*'"min_min":1440,"max_min":1440,"extend":"95"'*) ;;
+    *) fail "unexpected ioniqapp-ctl.sh status fast-path json: $ST_JSON" ;;
+esac
+
+# 8. Temperature-dependent seats_heat=auto & seats_vent=auto with autoheat.conf thresholds:
+#   (a) At 4.0 C (< drv_t2=5 -> Med 7, < pas_t1=7 -> Low 6) -> 0x76 = 118 (+ steering wheel 0x04CA 127 -> 63)
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 4000 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[0], tempvalue[12], heating1[0], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 12 00 41 00 00 03 04 00
+[Climate]DoorState[0]
+EOF
+IONIQAPP_SIM_TEMP_C=4.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'TX \[4 162 8\] 255 255 255 255 118 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing split Driver Med + Passenger Low (0x76 = 118) at 4.0 C"
+grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 127 255' "$BASE/logs/remote-climate.log" || fail "missing steering wheel press (0x04CA d6=127) at 4.0 C"
+grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 63 255' "$BASE/logs/remote-climate.log" || fail "missing steering wheel release (0x04CA d6=63) at 4.0 C"
+
+#   (b) At 15.0 C (neutral deadband: >= 10 C heat & < 22 C vent) -> seats stay OFF
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 5000 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[0], tempvalue[10], heating1[0], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 10 00 41 00 00 03 04 00
+[Climate]DoorState[0]
+EOF
+IONIQAPP_SIM_TEMP_C=15.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+if grep -q 'TX \[4 162 8\]' "$BASE/logs/remote-climate.log"; then
+    fail "seats erroneously activated in neutral 15.0 C deadband"
+fi
+if grep -q 'TX \[4 202 8\]' "$BASE/logs/remote-climate.log"; then
+    fail "wheel erroneously activated in neutral 15.0 C deadband"
+fi
+
+#   (c) At 27.0 C (>= vent_t2=26, < vent_t3=30) -> Front Seat Vent Med (4 -> 0x44 = 68)
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 6000 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[0], tempvalue[0c], heating1[0], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 0c 00 41 00 00 03 04 00
+[Climate]DoorState[0]
+EOF
+IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'TX \[4 162 8\] 255 255 255 255 68 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Seat Vent Med (0x44 = 68) at 27.0 C"
 
 echo "rclimate + autoproj: ok"

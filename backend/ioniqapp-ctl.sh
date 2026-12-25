@@ -648,13 +648,26 @@ ah_clamp_into() {
     eval "$3=\$_aci"
 }
 
+ah_clamp_vent_into() {
+    _acv=${1:-22}
+    case "$_acv" in
+        -[0-9]|-[0-9][0-9]|[0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;;
+        +[0-9]|+[0-9][0-9]|+[0-9][0-9][0-9]) _acv=${_acv#+} ;;
+        *) _acv=${2:-22} ;;
+    esac
+    [ "$_acv" -lt 10 ] && _acv=10
+    [ "$_acv" -gt 40 ] && _acv=40
+    eval "$3=\$_acv"
+}
+
 fast_build_autoheat_json() {
-    _ah_drv="off"; _ah_wheel="off"; _ah_pas="off"; _ah_rl="off"; _ah_rr="off"; _ah_do="off"
+    _ah_drv="off"; _ah_wheel="off"; _ah_pas="off"; _ah_rl="off"; _ah_rr="off"; _ah_do="off"; _ah_vi="off"
     _ah_dt1=10; _ah_dt2=5; _ah_dt3=0
     _ah_pt1=10; _ah_pt2=5; _ah_pt3=0
     _ah_lt1=10; _ah_lt2=5; _ah_lt3=0
     _ah_rt1=10; _ah_rt2=5; _ah_rt3=0
     _ah_tw=10
+    _ah_vt1=22; _ah_vt2=26; _ah_vt3=30
     _hd1=0; _hd2=0; _hd3=0
     _hp1=0; _hp2=0; _hp3=0
     _hl1=0; _hl2=0; _hl3=0
@@ -683,6 +696,14 @@ fast_build_autoheat_json() {
                 driver_only)
                     lower_ascii_into "$_av" _avl
                     case "$_avl" in solo|auto|door|on|1) _ah_do="solo" ;; *) _ah_do="off" ;; esac ;;
+                vent_ign)
+                    lower_ascii_into "$_av" _avl
+                    case "$_avl" in
+                        driver|drv)    _ah_vi="driver" ;;
+                        door|auto|occ) _ah_vi="door" ;;
+                        always|on|1)   _ah_vi="always" ;;
+                        *)             _ah_vi="off" ;;
+                    esac ;;
                 t_lvl1)
                     ah_clamp_into "$_av" 10 _tv
                     [ "$_hd1" = 0 ] && _ah_dt1=$_tv
@@ -714,6 +735,9 @@ fast_build_autoheat_json() {
                 rr_t2)  ah_clamp_into "$_av" 5  _ah_rt2; _hr2=1 ;;
                 rr_t3)  ah_clamp_into "$_av" 0  _ah_rt3; _hr3=1 ;;
                 t_wheel) ah_clamp_into "$_av" 10 _ah_tw ;;
+                vent_t1) ah_clamp_vent_into "$_av" 22 _ah_vt1 ;;
+                vent_t2) ah_clamp_vent_into "$_av" 26 _ah_vt2 ;;
+                vent_t3) ah_clamp_vent_into "$_av" 30 _ah_vt3 ;;
             esac
         done < "$BASE/autoheat.conf"
     fi
@@ -726,10 +750,22 @@ fast_build_autoheat_json() {
     [ "$_ah_rt2" -gt "$_ah_rt1" ] && _ah_rt2=$_ah_rt1
     [ "$_ah_rt3" -gt "$_ah_rt2" ] && _ah_rt3=$_ah_rt2
 
+    _ah_fmax=$_ah_dt1
+    [ "$_ah_pt1" -gt "$_ah_fmax" ] && _ah_fmax=$_ah_pt1
+    _ah_vmin=$((_ah_fmax + 2))
+    [ "$_ah_vmin" -lt 10 ] && _ah_vmin=10
+    [ "$_ah_vmin" -gt 40 ] && _ah_vmin=40
+    [ "$_ah_vt1" -lt "$_ah_vmin" ] && _ah_vt1=$_ah_vmin
+    [ "$_ah_vt1" -gt 40 ] && _ah_vt1=40
+    [ "$_ah_vt2" -lt "$_ah_vt1" ] && _ah_vt2=$_ah_vt1
+    [ "$_ah_vt2" -gt 40 ] && _ah_vt2=40
+    [ "$_ah_vt3" -lt "$_ah_vt2" ] && _ah_vt3=$_ah_vt2
+    [ "$_ah_vt3" -gt 40 ] && _ah_vt3=40
+
     _ah_en=false
     if [ "$_ah_drv" != "off" ] || [ "$_ah_wheel" != "off" ] || \
        [ "$_ah_pas" != "off" ] || [ "$_ah_rl" != "off" ] || [ "$_ah_rr" != "off" ] || \
-       [ "$_ah_do" != "off" ]; then
+       [ "$_ah_do" != "off" ] || [ "$_ah_vi" != "off" ]; then
         _ah_en=true
     fi
     _ah_w=false
@@ -743,14 +779,14 @@ fast_build_autoheat_json() {
         [ -n "$_ah_le_raw" ] && _ah_le="$_ah_le_raw"
     fi
     jesc_var _ah_le
-    AH_JSON=$(printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"drv_t1":%d,"drv_t2":%d,"drv_t3":%d,"pas_t1":%d,"pas_t2":%d,"pas_t3":%d,"rl_t1":%d,"rl_t2":%d,"rl_t3":%d,"rr_t1":%d,"rr_t2":%d,"rr_t3":%d,"t_wheel":%d,"last_event":"%s"}' \
+    AH_JSON=$(printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"drv_t1":%d,"drv_t2":%d,"drv_t3":%d,"pas_t1":%d,"pas_t2":%d,"pas_t3":%d,"rl_t1":%d,"rl_t2":%d,"rl_t3":%d,"rr_t1":%d,"rr_t2":%d,"rr_t3":%d,"t_wheel":%d,"vent_ign":"%s","vent_t1":%d,"vent_t2":%d,"vent_t3":%d,"last_event":"%s"}' \
         "$_ah_en" "$_ah_w" "$_ah_drv" "$_ah_wheel" "$_ah_pas" "$_ah_rl" "$_ah_rr" "$_ah_do" \
         "$_ah_dt1" "$_ah_dt2" "$_ah_dt3" \
         "$_ah_dt1" "$_ah_dt2" "$_ah_dt3" \
         "$_ah_pt1" "$_ah_pt2" "$_ah_pt3" \
         "$_ah_lt1" "$_ah_lt2" "$_ah_lt3" \
         "$_ah_rt1" "$_ah_rt2" "$_ah_rt3" \
-        "$_ah_tw" "$_ah_le")
+        "$_ah_tw" "$_ah_vi" "$_ah_vt1" "$_ah_vt2" "$_ah_vt3" "$_ah_le")
 }
 
 fast_ota_last_check_into() {
@@ -894,13 +930,18 @@ build_tier12_status_json() {
     rc_minm=15; rc_maxm=15; rc_ext="0"; rc_log=false
     if [ -r "$BASE/rclimate_seats" ]; then
         read_token "$BASE/rclimate_seats" _rcs
-        case "$_rcs" in 6|7|8) rc_seats="$_rcs" ;; esac
+        lower_ascii_into "$_rcs" _rcs
+        case "$_rcs" in auto|6|7|8) rc_seats="$_rcs" ;; esac
     fi
     if [ -r "$BASE/rclimate_extend" ]; then
         read_token "$BASE/rclimate_extend" _rce
         case "$_rce" in
-            1) rc_ext="1"; rc_minm=30; rc_maxm=30 ;;
-            2) rc_ext="2"; rc_minm=45; rc_maxm=45 ;;
+            [1-9]|[1-9][0-9])
+                rc_ext="$_rce"
+                rc_minm=$(( (_rce + 1) * 15 ))
+                [ "$rc_minm" -gt 1440 ] && rc_minm=1440
+                rc_maxm=$rc_minm
+                ;;
         esac
     fi
     [ -f "$BASE/rclimate_log" ] && rc_log=true
@@ -908,23 +949,23 @@ build_tier12_status_json() {
         while IFS='=' read -r _rk _rv || [ -n "${_rk:-}" ]; do
             strip_ws_var _rk
             strip_ws_var _rv
+            lower_ascii_into "$_rv" _rvl
             case "$_rk" in
                 ''|'#'*) ;;
-                seats_heat|seats) case "$_rv" in 6|7|8) rc_seats="$_rv" ;; *) rc_seats="off" ;; esac ;;
-                seats_vent)       case "$_rv" in 3|4|5) rc_vent="$_rv" ;; *) rc_vent="off" ;; esac ;;
-                vent_only)        case "$_rv" in smart|always) rc_vonly="$_rv" ;; *) rc_vonly="off" ;; esac ;;
+                seats_heat|seats) case "$_rvl" in auto|6|7|8) rc_seats="$_rvl" ;; *) rc_seats="off" ;; esac ;;
+                seats_vent)       case "$_rvl" in auto|3|4|5) rc_vent="$_rvl" ;; *) rc_vent="off" ;; esac ;;
+                vent_only)        case "$_rvl" in smart|always) rc_vonly="$_rvl" ;; *) rc_vonly="off" ;; esac ;;
                 vent_fan)         case "$_rv" in [1-8]) rc_vfan="$_rv" ;; esac ;;
-                recirc)           case "$_rv" in fresh|recirc) rc_recirc="$_rv" ;; *) rc_recirc="stock" ;; esac ;;
-                min_min)          case "$_rv" in [0-9]|[0-9][0-9]) rc_minm="$_rv" ;; esac ;;
-                max_min)          case "$_rv" in [0-9]|[0-9][0-9]) rc_maxm="$_rv" ;; esac ;;
-                log)              case "$_rv" in on|1|true) rc_log=true ;; *) rc_log=false ;; esac ;;
+                recirc)           case "$_rvl" in fresh|recirc) rc_recirc="$_rvl" ;; *) rc_recirc="stock" ;; esac ;;
+                min_min)          case "$_rv" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]) rc_minm="$_rv" ;; esac ;;
+                max_min)          case "$_rv" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9][0-9][0-9]) rc_maxm="$_rv" ;; esac ;;
+                log)              case "$_rvl" in on|1|true) rc_log=true ;; *) rc_log=false ;; esac ;;
             esac
         done < "$BASE/rclimate.conf"
-        [ "$rc_minm" -lt 5 ] && rc_minm=5; [ "$rc_minm" -gt 45 ] && rc_minm=45
-        [ "$rc_maxm" -lt 5 ] && rc_maxm=5; [ "$rc_maxm" -gt 45 ] && rc_maxm=45
+        [ "$rc_minm" -lt 5 ] && rc_minm=5; [ "$rc_minm" -gt 1440 ] && rc_minm=1440
+        [ "$rc_maxm" -lt 5 ] && rc_maxm=5; [ "$rc_maxm" -gt 1440 ] && rc_maxm=1440
         [ "$rc_maxm" -lt "$rc_minm" ] && rc_maxm=$rc_minm
-        if [ "$rc_maxm" -gt 30 ]; then rc_ext="2"
-        elif [ "$rc_maxm" -gt 15 ]; then rc_ext="1"
+        if [ "$rc_maxm" -gt 15 ]; then rc_ext="$(( (rc_maxm - 1) / 15 ))"
         else rc_ext="0"; fi
     fi
     rc_w=false; pidfile_running "$RUN_IQ/rclimate.pgid" "ioniq-rclimate" && rc_w=true
@@ -996,7 +1037,7 @@ build_tier12_status_json() {
     jesc_var bl_preset
     jesc_var bl_usb
 
-    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"elapsed_s":%d,"max_s":1800},"fastboot":{"enabled":%s,"active":%s},"autoproj":{"enabled":%s,"watcher":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"starkey":{"mode":"%s","wheel_mode":"%s","watcher":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","seats_vent":"%s","vent_only":"%s","vent_fan":%d,"recirc":"%s","min_min":%d,"max_min":%d,"extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
+    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"elapsed_s":%d,"max_s":1800},"fastboot":{"enabled":%s,"active":%s},"autoproj":{"enabled":%s,"watcher":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"starkey":{"mode":"%s","wheel_mode":"%s","watcher":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","seats_heat":"%s","seats_vent":"%s","vent_only":"%s","vent_fan":%d,"recirc":"%s","min_min":%d,"max_min":%d,"extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
         "$VEHICLE_SETTING" "$VEHICLE_TYPE" "$VEHICLE_EV" "$VEH_PITCH" \
         "$pc_run" "$pc_el" \
         "$fb_en" "$fb_act" \
@@ -1005,7 +1046,7 @@ build_tier12_status_json() {
         "$sk_mode" "$sk_wheel" "$sk_w" \
         "$sli_mode" "$sli_w" "$sli_last" \
         "$AH_JSON" \
-        "$rc_seats" "$rc_vent" "$rc_vonly" "$rc_vfan" "$rc_recirc" "$rc_minm" "$rc_maxm" "$rc_ext" "$rc_log" "$rc_w" \
+        "$rc_seats" "$rc_seats" "$rc_vent" "$rc_vonly" "$rc_vfan" "$rc_recirc" "$rc_minm" "$rc_maxm" "$rc_ext" "$rc_log" "$rc_w" \
         "$sb_en" "$sb_bd" \
         "$ep_en" "$ep_bd" "$ep_sl" \
         "$can_run" "$can_file" "$can_lines" "$can_size" \
@@ -1535,7 +1576,7 @@ cmd_carplay_dock() {
         auto)
             rm -f /rw_data/om/iap2/dock.conf 2>/dev/null || true
             if [ -f /rw_data/om/iap2/vs_listen ]; then
-                printf '1\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+                printf '0\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
                 chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
                 chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             else
@@ -1990,17 +2031,18 @@ cmd_rclimate_set() {
 
 cmd_rclimate_seats() {
     _h=$(helper_path ioniq-rclimate.sh)
-    _lvl=${IQ_EXTRA:-off}
+    _lvl=$(printf '%s' "${IQ_EXTRA:-off}" | tr 'A-Z' 'a-z' | tr -d '\r\n ')
     case "$_lvl" in
-        off|6|7|8) ;;
+        off|auto|6|7|8) ;;
         *) printf '{"ok":false,"error":"invalid_level","message":"Invalid seat level."}\n'; return ;;
     esac
     /bin/sh "$_h" seats "$_lvl" >/dev/null 2>&1 || true
     case "$_lvl" in
-        6) printf '{"ok":true,"seats":"6","message":"%s"}\n' "$(msg seats_low)" ;;
-        7) printf '{"ok":true,"seats":"7","message":"%s"}\n' "$(msg seats_medium)" ;;
-        8) printf '{"ok":true,"seats":"8","message":"%s"}\n' "$(msg seats_high)" ;;
-        *) printf '{"ok":true,"seats":"off","message":"%s"}\n' "$(msg seats_off)" ;;
+        auto) printf '{"ok":true,"seats":"auto","seats_heat":"auto","message":"%s"}\n' "$(msg rclimate_saved)" ;;
+        6) printf '{"ok":true,"seats":"6","seats_heat":"6","message":"%s"}\n' "$(msg seats_low)" ;;
+        7) printf '{"ok":true,"seats":"7","seats_heat":"7","message":"%s"}\n' "$(msg seats_medium)" ;;
+        8) printf '{"ok":true,"seats":"8","seats_heat":"8","message":"%s"}\n' "$(msg seats_high)" ;;
+        *) printf '{"ok":true,"seats":"off","seats_heat":"off","message":"%s"}\n' "$(msg seats_off)" ;;
     esac
 }
 
@@ -2862,6 +2904,9 @@ run_mock() {
         set_lang)
             cmd_set_lang
             ;;
+        set_vehicle)
+            cmd_set_vehicle
+            ;;
         confirm_enable)
             cmd_confirm_enable
             ;;
@@ -2870,6 +2915,8 @@ run_mock() {
             ;;
         fastboot_enable)   cmd_fastboot_enable ;;
         fastboot_disable)  cmd_fastboot_disable ;;
+        autoproj_enable)   cmd_autoproj_enable ;;
+        autoproj_disable)  cmd_autoproj_disable ;;
         carplay_ultra)       cmd_carplay_ultra ;;
         carplay_ultra_style) cmd_carplay_ultra_style ;;
         carplay_dock)        cmd_carplay_dock ;;
@@ -2886,6 +2933,7 @@ run_mock() {
         sli_trigger)       cmd_sli_trigger ;;
         autoheat_set)      cmd_autoheat_set ;;
         autoheat_trigger)  cmd_autoheat_trigger ;;
+        rclimate_set)      cmd_rclimate_set ;;
         rclimate_seats)    cmd_rclimate_seats ;;
         rclimate_extend)   cmd_rclimate_extend ;;
         rclimate_log)      cmd_rclimate_log ;;

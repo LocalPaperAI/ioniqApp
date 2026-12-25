@@ -28,8 +28,10 @@ vin KM8ABCDEFGH123456 U5YABCDEFGH123456
 12:43:10.0003  MCU> aa 04 00 0b 04 9b 08 10 14 53 65 63 72 65 74
 12:43:39  MARK sync_on KM8ABCDEFGH123456 $PSK
 addr=0x7f1234567890 bt_mac=280feb123456 Device ID is 0x280feb123456
+RemBdAddr: a1b2c3d4e5f6 bd_addr=0x112233445566 BD_ADDRESS = AABBCCDDEEFF
+fw=CE_E.EUR.S5W_L.001.001.260128 ref=123e4567-e89b-12d3-a456-426614174000
 LOG
-bad="$PSK|$OLD|$HOME_PSK|$(hex MadeUp)|$(hex Older)|$(hex HomePass)|$(hex Testers)|$NET|Unsaved Net|Secret Oak|53 65 63 72 65 74|(KM8|U5Y)ABC|280feb123456"
+bad="$PSK|$OLD|$HOME_PSK|$(hex MadeUp)|$(hex Older)|$(hex HomePass)|$(hex Testers)|$NET|Unsaved Net|Secret Oak|53 65 63 72 65 74|(KM8|U5Y)ABC|280feb123456|a1b2c3d4e5f6|112233445566|AABBCCDDEEFF"
 grep -qiE "$bad" "$tmp/in"
 COLLECT_RW_IQ="$tmp/iq" COLLECT_RW_OM="$tmp/om" COLLECT_RUN_OM="$tmp/run" COLLECT_TMP_DIR="$tmp" \
     sh backend/collect_logs.sh --redact-stdin < "$tmp/in" > "$tmp/out"
@@ -46,4 +48,6 @@ grep -q '12:43:39  MARK sync_on <VIN-REDACTED> <PSK-REDACTED>' "$tmp/out"
 grep -q 'addr=0x7f1234567890 ' "$tmp/out"
 grep -q 'bt_mac=280febxxxx56 ' "$tmp/out"
 grep -q 'Device ID is 0x280febxxxx56' "$tmp/out"
+grep -q 'RemBdAddr: a1b2c3xxxxf6 bd_addr=0x112233xxxx66 BD_ADDRESS = AABBCCxxxxFF' "$tmp/out"
+grep -q 'fw=CE_E.EUR.S5W_L.001.001.260128 ref=123e4567-e89b-12d3-a456-426614174000' "$tmp/out"
 echo "redact: ok"
