@@ -388,7 +388,7 @@ emit_tier12_status_json() {
         sli_last=$(/bin/sh "$_h_sli" last_event 2>/dev/null || echo "none")
     fi
 
-    ah_json='{"enabled":false,"watcher":false,"drv":"off","wheel":"off","pas":"off","rl":"off","rr":"off","t_lvl1":10,"t_lvl2":5,"t_lvl3":0,"t_wheel":10,"last_event":"none"}'
+    ah_json='{"enabled":false,"watcher":false,"drv":"off","wheel":"off","pas":"off","rl":"off","rr":"off","driver_only":"off","t_lvl1":10,"t_lvl2":5,"t_lvl3":0,"t_wheel":10,"drv_t1":10,"drv_t2":5,"drv_t3":0,"pas_t1":10,"pas_t2":5,"pas_t3":0,"rl_t1":10,"rl_t2":5,"rl_t3":0,"rr_t1":10,"rr_t2":5,"rr_t3":0,"last_event":"none"}'
     if [ -x "$_h_ah" ]; then
         _ah_out=$(/bin/sh "$_h_ah" json 2>/dev/null || echo "")
         case "$_ah_out" in '{'*'}') ah_json="$_ah_out" ;; esac

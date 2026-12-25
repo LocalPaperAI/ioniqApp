@@ -414,5 +414,6 @@ var strings = {
     "Ignition auto-heat": "Riscaldamento avvio",
     "Driver Only": "Solo guida",
     "Solo": "Solo",
-    "Solo climate active (last: %1)": "Clima solo guida attivo (ultimo: %1)"
+    "Solo climate active (last: %1)": "Clima solo guida attivo (ultimo: %1)",
+    "All Seats": "Tutti i sedili"
 };

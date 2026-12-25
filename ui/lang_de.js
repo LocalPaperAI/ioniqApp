@@ -414,5 +414,6 @@ var strings = {
     "Ignition auto-heat": "Zündungs-Heizung",
     "Driver Only": "Nur Fahrer",
     "Solo": "Solo",
-    "Solo climate active (last: %1)": "Nur-Fahrer-Klima aktiv (zuletzt: %1)"
+    "Solo climate active (last: %1)": "Nur-Fahrer-Klima aktiv (zuletzt: %1)",
+    "All Seats": "Alle Sitze"
 };

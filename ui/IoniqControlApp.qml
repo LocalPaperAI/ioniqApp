@@ -122,6 +122,32 @@ Rectangle {
     property int ahTLvl2: 5
     property int ahTLvl3: 0
     property int ahTWheel: 10
+    property int ahDrvT1: 10
+    property int ahDrvT2: 5
+    property int ahDrvT3: 0
+    property int ahPasT1: 10
+    property int ahPasT2: 5
+    property int ahPasT3: 0
+    property int ahRlT1: 10
+    property int ahRlT2: 5
+    property int ahRlT3: 0
+    property int ahRrT1: 10
+    property int ahRrT2: 5
+    property int ahRrT3: 0
+    property string ahThreshZone: "all"
+    property bool ahThreshUserPicked: false
+    property bool ahSeatsUniform: (ahDrvT1 === ahPasT1 && ahDrvT1 === ahRlT1 && ahDrvT1 === ahRrT1 &&
+                                   ahDrvT2 === ahPasT2 && ahDrvT2 === ahRlT2 && ahDrvT2 === ahRrT2 &&
+                                   ahDrvT3 === ahPasT3 && ahDrvT3 === ahRlT3 && ahDrvT3 === ahRrT3)
+    property int ahMaxActiveT1: {
+        var m = -99;
+        if (ahDrv !== "off" && ahDrvT1 > m) m = ahDrvT1;
+        if (ahPas !== "off" && ahPasT1 > m) m = ahPasT1;
+        if (ahRl !== "off" && ahRlT1 > m) m = ahRlT1;
+        if (ahRr !== "off" && ahRrT1 > m) m = ahRrT1;
+        if (ahWheel !== "off" && ahTWheel > m) m = ahTWheel;
+        return (m > -99) ? m : ahDrvT1;
+    }
     property string ahLastEvent: "none"
     property string rcSeats: "off"
     property string rcExtend: "0"
@@ -438,6 +464,21 @@ Rectangle {
                 if (typeof d.autoheat.t_lvl2 === "number") ahTLvl2 = d.autoheat.t_lvl2;
                 if (typeof d.autoheat.t_lvl3 === "number") ahTLvl3 = d.autoheat.t_lvl3;
                 if (typeof d.autoheat.t_wheel === "number") ahTWheel = d.autoheat.t_wheel;
+                ahDrvT1 = (typeof d.autoheat.drv_t1 === "number") ? d.autoheat.drv_t1 : ahTLvl1;
+                ahDrvT2 = (typeof d.autoheat.drv_t2 === "number") ? d.autoheat.drv_t2 : ahTLvl2;
+                ahDrvT3 = (typeof d.autoheat.drv_t3 === "number") ? d.autoheat.drv_t3 : ahTLvl3;
+                ahPasT1 = (typeof d.autoheat.pas_t1 === "number") ? d.autoheat.pas_t1 : ahTLvl1;
+                ahPasT2 = (typeof d.autoheat.pas_t2 === "number") ? d.autoheat.pas_t2 : ahTLvl2;
+                ahPasT3 = (typeof d.autoheat.pas_t3 === "number") ? d.autoheat.pas_t3 : ahTLvl3;
+                ahRlT1 = (typeof d.autoheat.rl_t1 === "number") ? d.autoheat.rl_t1 : ahTLvl1;
+                ahRlT2 = (typeof d.autoheat.rl_t2 === "number") ? d.autoheat.rl_t2 : ahTLvl2;
+                ahRlT3 = (typeof d.autoheat.rl_t3 === "number") ? d.autoheat.rl_t3 : ahTLvl3;
+                ahRrT1 = (typeof d.autoheat.rr_t1 === "number") ? d.autoheat.rr_t1 : ahTLvl1;
+                ahRrT2 = (typeof d.autoheat.rr_t2 === "number") ? d.autoheat.rr_t2 : ahTLvl2;
+                ahRrT3 = (typeof d.autoheat.rr_t3 === "number") ? d.autoheat.rr_t3 : ahTLvl3;
+                if (!ahThreshUserPicked && ahThreshZone === "all" && !ahSeatsUniform) {
+                    ahThreshZone = "drv";
+                }
                 ahLastEvent = d.autoheat.last_event || "none";
             }
             if (d.rclimate) {
@@ -2646,7 +2687,7 @@ Rectangle {
 
                     // Row 1b: Auto-Heat Seats & Steering Wheel on Ignition
                     Rectangle {
-                        width: parent.width; height: 392
+                        width: parent.width; height: 444
                         color: "transparent"
 
                         Row {
@@ -2668,7 +2709,7 @@ Rectangle {
                                 text: ahEnabled
                                       ? ((ahDrv === "off" && ahWheel === "off" && ahPas === "off" && ahRl === "off" && ahRr === "off" && ahDriverOnly !== "off")
                                          ? tr("Solo climate active (last: %1)", ahLastEvent)
-                                         : tr("Active below %1°C (last: %2)", ahTLvl1, ahLastEvent))
+                                         : tr("Active below %1°C (last: %2)", ahMaxActiveT1, ahLastEvent))
                                       : tr("Off — auto-heats seats & wheel on cold startup")
                                 color: ahEnabled ? cAccent : cTextSub
                                 font.family: "HKMC_FONT_R"
@@ -2863,17 +2904,85 @@ Rectangle {
                             }
                         }
 
+                        // Seat Threshold Scope Selector (All Seats vs per-seat Low / Med / High)
+                        Row {
+                            x: 36; y: 310
+                            width: parent.width - 68
+                            spacing: 8
+
+                            Repeater {
+                                model: [
+                                    { z: "all", lbl: tr("All Seats"), w: 178 },
+                                    { z: "drv", lbl: tr("Driver"),    w: 168 },
+                                    { z: "pas", lbl: tr("Passenger"), w: 168 },
+                                    { z: "rl",  lbl: tr("Rear L"),    w: 168 },
+                                    { z: "rr",  lbl: tr("Rear R"),    w: 168 }
+                                ]
+                                delegate: Rectangle {
+                                    width: modelData.w; height: 44; radius: 10
+                                    property bool zSel: appRoot.ahThreshZone === modelData.z
+                                    color: zSel ? cAccent : (ahTzMa.pressed ? cBtnPressed : cBtnBg)
+                                    border.color: zSel ? cAccent : cBtnBorder
+                                    border.width: 1
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.lbl
+                                        color: parent.zSel ? "#FFFFFF" : cText
+                                        font.family: parent.zSel ? "HKMC_FONT_B" : "HKMC_FONT_R"
+                                        font.pixelSize: fs(18)
+                                        width: parent.width - 14; height: parent.height
+                                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15
+                                    }
+
+                                    MouseArea {
+                                        id: ahTzMa; anchors.fill: parent
+                                        onClicked: {
+                                            playBeep();
+                                            appRoot.ahThreshUserPicked = true;
+                                            appRoot.ahThreshZone = modelData.z;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // 4 Outside Temperature Threshold Steppers (Low / Med / High / Wheel)
                         Row {
-                            x: 36; y: 316
+                            x: 36; y: 366
                             width: parent.width - 68
                             spacing: 12
 
                             Repeater {
                                 model: [
-                                    { key: "t_lvl1",  title: tr("Low"),   val: appRoot.ahTLvl1 },
-                                    { key: "t_lvl2",  title: tr("Med"),   val: appRoot.ahTLvl2 },
-                                    { key: "t_lvl3",  title: tr("High"),  val: appRoot.ahTLvl3 },
+                                    {
+                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl1" : (appRoot.ahThreshZone + "_t1"),
+                                        title: tr("Low"),
+                                        val: (appRoot.ahThreshZone === "pas") ? appRoot.ahPasT1
+                                           : (appRoot.ahThreshZone === "rl")  ? appRoot.ahRlT1
+                                           : (appRoot.ahThreshZone === "rr")  ? appRoot.ahRrT1
+                                           : (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT1
+                                           : appRoot.ahTLvl1
+                                    },
+                                    {
+                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl2" : (appRoot.ahThreshZone + "_t2"),
+                                        title: tr("Med"),
+                                        val: (appRoot.ahThreshZone === "pas") ? appRoot.ahPasT2
+                                           : (appRoot.ahThreshZone === "rl")  ? appRoot.ahRlT2
+                                           : (appRoot.ahThreshZone === "rr")  ? appRoot.ahRrT2
+                                           : (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT2
+                                           : appRoot.ahTLvl2
+                                    },
+                                    {
+                                        key: (appRoot.ahThreshZone === "all") ? "t_lvl3" : (appRoot.ahThreshZone + "_t3"),
+                                        title: tr("High"),
+                                        val: (appRoot.ahThreshZone === "pas") ? appRoot.ahPasT3
+                                           : (appRoot.ahThreshZone === "rl")  ? appRoot.ahRlT3
+                                           : (appRoot.ahThreshZone === "rr")  ? appRoot.ahRrT3
+                                           : (appRoot.ahThreshZone === "drv") ? appRoot.ahDrvT3
+                                           : appRoot.ahTLvl3
+                                    },
                                     { key: "t_wheel", title: tr("Wheel"), val: appRoot.ahTWheel }
                                 ]
                                 delegate: Rectangle {

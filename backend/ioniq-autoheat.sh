@@ -5,13 +5,12 @@
 # Config (/rw_data/ioniqapp/autoheat.conf):
 #   drv=off|auto             (Front Driver seat)
 #   wheel=off|auto           (Steering Wheel heater)
-#   pas=off|door|always      (Front Passenger seat: Off | Door opened | Always)
-#   rl=off|door|always       (Rear Left seat:       Off | Door opened | Always)
-#   rr=off|door|always       (Rear Right seat:      Off | Door opened | Always)
-#   driver_only=off|solo     (Driver Only HVAC:     Off | Solo when no passenger door opened)
-#   t_lvl1=10                (Heat Level 1 / Low  below this outside °C, -25..25)
-#   t_lvl2=5                 (Heat Level 2 / Med  below this outside °C, -25..25)
-#   t_lvl3=0                 (Heat Level 3 / High below this outside °C, -25..25)
+#   pas=off|door|always      (Front Passenger seat: Off | Door/SBR occupied | Always)
+#   rl=off|door|always       (Rear Left seat:       Off | Door/SBR occupied | Always)
+#   rr=off|door|always       (Rear Right seat:      Off | Door/SBR occupied | Always)
+#   driver_only=off|solo     (Driver Only HVAC:     Off | Solo when no passenger occupied)
+#   t_lvl1=10 / t_lvl2=5 / t_lvl3=0   (Global/Driver Low / Med / High outside °C, -25..25)
+#   drv_t1..3 / pas_t1..3 / rl_t1..3 / rr_t1..3  (Independent per-seat Low / Med / High °C)
 #   t_wheel=10               (Steering Wheel ON   below this outside °C, -25..25)
 #
 # Stages the static ioniq-autoheat binary to /run/ioniqapp/CANService ONLY while enabled so
@@ -70,9 +69,10 @@ AH_PAS="off"
 AH_RL="off"
 AH_RR="off"
 AH_DO="off"
-AH_T1=10
-AH_T2=5
-AH_T3=0
+AH_DRV_T1=10; AH_DRV_T2=5; AH_DRV_T3=0
+AH_PAS_T1=10; AH_PAS_T2=5; AH_PAS_T3=0
+AH_RL_T1=10;  AH_RL_T2=5;  AH_RL_T3=0
+AH_RR_T1=10;  AH_RR_T2=5;  AH_RR_T3=0
 AH_TW=10
 
 clamp_int() {
@@ -111,7 +111,15 @@ norm_do() {
 
 load_conf() {
     AH_DRV="off"; AH_WHEEL="off"; AH_PAS="off"; AH_RL="off"; AH_RR="off"; AH_DO="off"
-    AH_T1=10; AH_T2=5; AH_T3=0; AH_TW=10
+    AH_DRV_T1=10; AH_DRV_T2=5; AH_DRV_T3=0
+    AH_PAS_T1=10; AH_PAS_T2=5; AH_PAS_T3=0
+    AH_RL_T1=10;  AH_RL_T2=5;  AH_RL_T3=0
+    AH_RR_T1=10;  AH_RR_T2=5;  AH_RR_T3=0
+    AH_TW=10
+    _hd1=0; _hd2=0; _hd3=0
+    _hp1=0; _hp2=0; _hp3=0
+    _hl1=0; _hl2=0; _hl3=0
+    _hr1=0; _hr2=0; _hr3=0
     [ -f "$CONF" ] || return 0
     while IFS='=' read -r _k _v; do
         _k=$(printf '%s' "${_k:-}" | tr -d ' \t\r')
@@ -124,14 +132,50 @@ load_conf() {
             rl)          AH_RL=$(norm_pas "$_v") ;;
             rr)          AH_RR=$(norm_pas "$_v") ;;
             driver_only) AH_DO=$(norm_do "$_v") ;;
-            t_lvl1)      AH_T1=$(clamp_int "$_v" 10) ;;
-            t_lvl2)      AH_T2=$(clamp_int "$_v" 5) ;;
-            t_lvl3)      AH_T3=$(clamp_int "$_v" 0) ;;
+            t_lvl1)
+                _tv=$(clamp_int "$_v" 10)
+                [ "$_hd1" = 0 ] && AH_DRV_T1=$_tv
+                [ "$_hp1" = 0 ] && AH_PAS_T1=$_tv
+                [ "$_hl1" = 0 ] && AH_RL_T1=$_tv
+                [ "$_hr1" = 0 ] && AH_RR_T1=$_tv
+                ;;
+            t_lvl2)
+                _tv=$(clamp_int "$_v" 5)
+                [ "$_hd2" = 0 ] && AH_DRV_T2=$_tv
+                [ "$_hp2" = 0 ] && AH_PAS_T2=$_tv
+                [ "$_hl2" = 0 ] && AH_RL_T2=$_tv
+                [ "$_hr2" = 0 ] && AH_RR_T2=$_tv
+                ;;
+            t_lvl3)
+                _tv=$(clamp_int "$_v" 0)
+                [ "$_hd3" = 0 ] && AH_DRV_T3=$_tv
+                [ "$_hp3" = 0 ] && AH_PAS_T3=$_tv
+                [ "$_hl3" = 0 ] && AH_RL_T3=$_tv
+                [ "$_hr3" = 0 ] && AH_RR_T3=$_tv
+                ;;
+            drv_t1)      AH_DRV_T1=$(clamp_int "$_v" 10); _hd1=1 ;;
+            drv_t2)      AH_DRV_T2=$(clamp_int "$_v" 5);  _hd2=1 ;;
+            drv_t3)      AH_DRV_T3=$(clamp_int "$_v" 0);  _hd3=1 ;;
+            pas_t1)      AH_PAS_T1=$(clamp_int "$_v" 10); _hp1=1 ;;
+            pas_t2)      AH_PAS_T2=$(clamp_int "$_v" 5);  _hp2=1 ;;
+            pas_t3)      AH_PAS_T3=$(clamp_int "$_v" 0);  _hp3=1 ;;
+            rl_t1)       AH_RL_T1=$(clamp_int "$_v" 10);  _hl1=1 ;;
+            rl_t2)       AH_RL_T2=$(clamp_int "$_v" 5);   _hl2=1 ;;
+            rl_t3)       AH_RL_T3=$(clamp_int "$_v" 0);   _hl3=1 ;;
+            rr_t1)       AH_RR_T1=$(clamp_int "$_v" 10);  _hr1=1 ;;
+            rr_t2)       AH_RR_T2=$(clamp_int "$_v" 5);   _hr2=1 ;;
+            rr_t3)       AH_RR_T3=$(clamp_int "$_v" 0);   _hr3=1 ;;
             t_wheel)     AH_TW=$(clamp_int "$_v" 10) ;;
         esac
     done < "$CONF"
-    [ "$AH_T2" -gt "$AH_T1" ] && AH_T2=$AH_T1
-    [ "$AH_T3" -gt "$AH_T2" ] && AH_T3=$AH_T2
+    [ "$AH_DRV_T2" -gt "$AH_DRV_T1" ] && AH_DRV_T2=$AH_DRV_T1
+    [ "$AH_DRV_T3" -gt "$AH_DRV_T2" ] && AH_DRV_T3=$AH_DRV_T2
+    [ "$AH_PAS_T2" -gt "$AH_PAS_T1" ] && AH_PAS_T2=$AH_PAS_T1
+    [ "$AH_PAS_T3" -gt "$AH_PAS_T2" ] && AH_PAS_T3=$AH_PAS_T2
+    [ "$AH_RL_T2"  -gt "$AH_RL_T1" ]  && AH_RL_T2=$AH_RL_T1
+    [ "$AH_RL_T3"  -gt "$AH_RL_T2" ]  && AH_RL_T3=$AH_RL_T2
+    [ "$AH_RR_T2"  -gt "$AH_RR_T1" ]  && AH_RR_T2=$AH_RR_T1
+    [ "$AH_RR_T3"  -gt "$AH_RR_T2" ]  && AH_RR_T3=$AH_RR_T2
     return 0
 }
 
@@ -145,9 +189,21 @@ pas=$AH_PAS
 rl=$AH_RL
 rr=$AH_RR
 driver_only=$AH_DO
-t_lvl1=$AH_T1
-t_lvl2=$AH_T2
-t_lvl3=$AH_T3
+t_lvl1=$AH_DRV_T1
+t_lvl2=$AH_DRV_T2
+t_lvl3=$AH_DRV_T3
+drv_t1=$AH_DRV_T1
+drv_t2=$AH_DRV_T2
+drv_t3=$AH_DRV_T3
+pas_t1=$AH_PAS_T1
+pas_t2=$AH_PAS_T2
+pas_t3=$AH_PAS_T3
+rl_t1=$AH_RL_T1
+rl_t2=$AH_RL_T2
+rl_t3=$AH_RL_T3
+rr_t1=$AH_RR_T1
+rr_t2=$AH_RR_T2
+rr_t3=$AH_RR_T3
 t_wheel=$AH_TW
 EOF
     chmod 644 "$_tmp" 2>/dev/null || true
@@ -278,21 +334,99 @@ apply_tokens() {
                             case "$_v" in off|solo|auto|door|on|1) AH_DO=$(norm_do "$_v"); _changed=1 ;; *) return 1 ;; esac ;;
                         t_lvl1)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
-                            AH_T1=$(clamp_int "$_v" "$AH_T1")
-                            [ "$AH_T2" -gt "$AH_T1" ] && AH_T2=$AH_T1
-                            [ "$AH_T3" -gt "$AH_T2" ] && AH_T3=$AH_T2
+                            _nv=$(clamp_int "$_v" "$AH_DRV_T1")
+                            AH_DRV_T1=$_nv; [ "$AH_DRV_T2" -gt "$AH_DRV_T1" ] && AH_DRV_T2=$AH_DRV_T1; [ "$AH_DRV_T3" -gt "$AH_DRV_T2" ] && AH_DRV_T3=$AH_DRV_T2
+                            AH_PAS_T1=$_nv; [ "$AH_PAS_T2" -gt "$AH_PAS_T1" ] && AH_PAS_T2=$AH_PAS_T1; [ "$AH_PAS_T3" -gt "$AH_PAS_T2" ] && AH_PAS_T3=$AH_PAS_T2
+                            AH_RL_T1=$_nv;  [ "$AH_RL_T2"  -gt "$AH_RL_T1" ]  && AH_RL_T2=$AH_RL_T1;   [ "$AH_RL_T3"  -gt "$AH_RL_T2" ]  && AH_RL_T3=$AH_RL_T2
+                            AH_RR_T1=$_nv;  [ "$AH_RR_T2"  -gt "$AH_RR_T1" ]  && AH_RR_T2=$AH_RR_T1;   [ "$AH_RR_T3"  -gt "$AH_RR_T2" ]  && AH_RR_T3=$AH_RR_T2
                             _changed=1 ;;
                         t_lvl2)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
-                            AH_T2=$(clamp_int "$_v" "$AH_T2")
-                            [ "$AH_T1" -lt "$AH_T2" ] && AH_T1=$AH_T2
-                            [ "$AH_T3" -gt "$AH_T2" ] && AH_T3=$AH_T2
+                            _nv=$(clamp_int "$_v" "$AH_DRV_T2")
+                            AH_DRV_T2=$_nv; [ "$AH_DRV_T1" -lt "$AH_DRV_T2" ] && AH_DRV_T1=$AH_DRV_T2; [ "$AH_DRV_T3" -gt "$AH_DRV_T2" ] && AH_DRV_T3=$AH_DRV_T2
+                            AH_PAS_T2=$_nv; [ "$AH_PAS_T1" -lt "$AH_PAS_T2" ] && AH_PAS_T1=$AH_PAS_T2; [ "$AH_PAS_T3" -gt "$AH_PAS_T2" ] && AH_PAS_T3=$AH_PAS_T2
+                            AH_RL_T2=$_nv;  [ "$AH_RL_T1"  -lt "$AH_RL_T2" ]  && AH_RL_T1=$AH_RL_T2;   [ "$AH_RL_T3"  -gt "$AH_RL_T2" ]  && AH_RL_T3=$AH_RL_T2
+                            AH_RR_T2=$_nv;  [ "$AH_RR_T1"  -lt "$AH_RR_T2" ]  && AH_RR_T1=$AH_RR_T2;   [ "$AH_RR_T3"  -gt "$AH_RR_T2" ]  && AH_RR_T3=$AH_RR_T2
                             _changed=1 ;;
                         t_lvl3)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
-                            AH_T3=$(clamp_int "$_v" "$AH_T3")
-                            [ "$AH_T2" -lt "$AH_T3" ] && AH_T2=$AH_T3
-                            [ "$AH_T1" -lt "$AH_T2" ] && AH_T1=$AH_T2
+                            _nv=$(clamp_int "$_v" "$AH_DRV_T3")
+                            AH_DRV_T3=$_nv; [ "$AH_DRV_T2" -lt "$AH_DRV_T3" ] && AH_DRV_T2=$AH_DRV_T3; [ "$AH_DRV_T1" -lt "$AH_DRV_T2" ] && AH_DRV_T1=$AH_DRV_T2
+                            AH_PAS_T3=$_nv; [ "$AH_PAS_T2" -lt "$AH_PAS_T3" ] && AH_PAS_T2=$AH_PAS_T3; [ "$AH_PAS_T1" -lt "$AH_PAS_T2" ] && AH_PAS_T1=$AH_PAS_T2
+                            AH_RL_T3=$_nv;  [ "$AH_RL_T2"  -lt "$AH_RL_T3" ]  && AH_RL_T2=$AH_RL_T3;   [ "$AH_RL_T1"  -lt "$AH_RL_T2" ]  && AH_RL_T1=$AH_RL_T2
+                            AH_RR_T3=$_nv;  [ "$AH_RR_T2"  -lt "$AH_RR_T3" ]  && AH_RR_T2=$AH_RR_T3;   [ "$AH_RR_T1"  -lt "$AH_RR_T2" ]  && AH_RR_T1=$AH_RR_T2
+                            _changed=1 ;;
+                        drv_t1)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_DRV_T1=$(clamp_int "$_v" "$AH_DRV_T1")
+                            [ "$AH_DRV_T2" -gt "$AH_DRV_T1" ] && AH_DRV_T2=$AH_DRV_T1
+                            [ "$AH_DRV_T3" -gt "$AH_DRV_T2" ] && AH_DRV_T3=$AH_DRV_T2
+                            _changed=1 ;;
+                        drv_t2)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_DRV_T2=$(clamp_int "$_v" "$AH_DRV_T2")
+                            [ "$AH_DRV_T1" -lt "$AH_DRV_T2" ] && AH_DRV_T1=$AH_DRV_T2
+                            [ "$AH_DRV_T3" -gt "$AH_DRV_T2" ] && AH_DRV_T3=$AH_DRV_T2
+                            _changed=1 ;;
+                        drv_t3)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_DRV_T3=$(clamp_int "$_v" "$AH_DRV_T3")
+                            [ "$AH_DRV_T2" -lt "$AH_DRV_T3" ] && AH_DRV_T2=$AH_DRV_T3
+                            [ "$AH_DRV_T1" -lt "$AH_DRV_T2" ] && AH_DRV_T1=$AH_DRV_T2
+                            _changed=1 ;;
+                        pas_t1)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_PAS_T1=$(clamp_int "$_v" "$AH_PAS_T1")
+                            [ "$AH_PAS_T2" -gt "$AH_PAS_T1" ] && AH_PAS_T2=$AH_PAS_T1
+                            [ "$AH_PAS_T3" -gt "$AH_PAS_T2" ] && AH_PAS_T3=$AH_PAS_T2
+                            _changed=1 ;;
+                        pas_t2)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_PAS_T2=$(clamp_int "$_v" "$AH_PAS_T2")
+                            [ "$AH_PAS_T1" -lt "$AH_PAS_T2" ] && AH_PAS_T1=$AH_PAS_T2
+                            [ "$AH_PAS_T3" -gt "$AH_PAS_T2" ] && AH_PAS_T3=$AH_PAS_T2
+                            _changed=1 ;;
+                        pas_t3)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_PAS_T3=$(clamp_int "$_v" "$AH_PAS_T3")
+                            [ "$AH_PAS_T2" -lt "$AH_PAS_T3" ] && AH_PAS_T2=$AH_PAS_T3
+                            [ "$AH_PAS_T1" -lt "$AH_PAS_T2" ] && AH_PAS_T1=$AH_PAS_T2
+                            _changed=1 ;;
+                        rl_t1)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_RL_T1=$(clamp_int "$_v" "$AH_RL_T1")
+                            [ "$AH_RL_T2" -gt "$AH_RL_T1" ] && AH_RL_T2=$AH_RL_T1
+                            [ "$AH_RL_T3" -gt "$AH_RL_T2" ] && AH_RL_T3=$AH_RL_T2
+                            _changed=1 ;;
+                        rl_t2)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_RL_T2=$(clamp_int "$_v" "$AH_RL_T2")
+                            [ "$AH_RL_T1" -lt "$AH_RL_T2" ] && AH_RL_T1=$AH_RL_T2
+                            [ "$AH_RL_T3" -gt "$AH_RL_T2" ] && AH_RL_T3=$AH_RL_T2
+                            _changed=1 ;;
+                        rl_t3)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_RL_T3=$(clamp_int "$_v" "$AH_RL_T3")
+                            [ "$AH_RL_T2" -lt "$AH_RL_T3" ] && AH_RL_T2=$AH_RL_T3
+                            [ "$AH_RL_T1" -lt "$AH_RL_T2" ] && AH_RL_T1=$AH_RL_T2
+                            _changed=1 ;;
+                        rr_t1)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_RR_T1=$(clamp_int "$_v" "$AH_RR_T1")
+                            [ "$AH_RR_T2" -gt "$AH_RR_T1" ] && AH_RR_T2=$AH_RR_T1
+                            [ "$AH_RR_T3" -gt "$AH_RR_T2" ] && AH_RR_T3=$AH_RR_T2
+                            _changed=1 ;;
+                        rr_t2)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_RR_T2=$(clamp_int "$_v" "$AH_RR_T2")
+                            [ "$AH_RR_T1" -lt "$AH_RR_T2" ] && AH_RR_T1=$AH_RR_T2
+                            [ "$AH_RR_T3" -gt "$AH_RR_T2" ] && AH_RR_T3=$AH_RR_T2
+                            _changed=1 ;;
+                        rr_t3)
+                            case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
+                            AH_RR_T3=$(clamp_int "$_v" "$AH_RR_T3")
+                            [ "$AH_RR_T2" -lt "$AH_RR_T3" ] && AH_RR_T2=$AH_RR_T3
+                            [ "$AH_RR_T1" -lt "$AH_RR_T2" ] && AH_RR_T1=$AH_RR_T2
                             _changed=1 ;;
                         t_wheel)
                             case "$_v" in -[0-9]*|+[0-9]*|[0-9]*) ;; *) return 1 ;; esac
@@ -318,17 +452,28 @@ apply_tokens() {
 case "${1:-get}" in
     get|state)
         load_conf
-        printf 'drv=%s\nwheel=%s\npas=%s\nrl=%s\nrr=%s\ndriver_only=%s\nt_lvl1=%d\nt_lvl2=%d\nt_lvl3=%d\nt_wheel=%d\n' \
-            "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" "$AH_T1" "$AH_T2" "$AH_T3" "$AH_TW"
+        printf 'drv=%s\nwheel=%s\npas=%s\nrl=%s\nrr=%s\ndriver_only=%s\nt_lvl1=%d\nt_lvl2=%d\nt_lvl3=%d\ndrv_t1=%d\ndrv_t2=%d\ndrv_t3=%d\npas_t1=%d\npas_t2=%d\npas_t3=%d\nrl_t1=%d\nrl_t2=%d\nrl_t3=%d\nrr_t1=%d\nrr_t2=%d\nrr_t3=%d\nt_wheel=%d\n' \
+            "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" \
+            "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
+            "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
+            "$AH_PAS_T1" "$AH_PAS_T2" "$AH_PAS_T3" \
+            "$AH_RL_T1" "$AH_RL_T2" "$AH_RL_T3" \
+            "$AH_RR_T1" "$AH_RR_T2" "$AH_RR_T3" \
+            "$AH_TW"
         ;;
     json)
         load_conf
         _en=false; any_enabled && _en=true
         _w=false; is_running && _w=true
         _le=$(get_last_event)
-        printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"t_wheel":%d,"last_event":"%s"}\n' \
+        printf '{"enabled":%s,"watcher":%s,"drv":"%s","wheel":"%s","pas":"%s","rl":"%s","rr":"%s","driver_only":"%s","t_lvl1":%d,"t_lvl2":%d,"t_lvl3":%d,"drv_t1":%d,"drv_t2":%d,"drv_t3":%d,"pas_t1":%d,"pas_t2":%d,"pas_t3":%d,"rl_t1":%d,"rl_t2":%d,"rl_t3":%d,"rr_t1":%d,"rr_t2":%d,"rr_t3":%d,"t_wheel":%d,"last_event":"%s"}\n' \
             "$_en" "$_w" "$AH_DRV" "$AH_WHEEL" "$AH_PAS" "$AH_RL" "$AH_RR" "$AH_DO" \
-            "$AH_T1" "$AH_T2" "$AH_T3" "$AH_TW" "$(jesc "$_le")"
+            "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
+            "$AH_DRV_T1" "$AH_DRV_T2" "$AH_DRV_T3" \
+            "$AH_PAS_T1" "$AH_PAS_T2" "$AH_PAS_T3" \
+            "$AH_RL_T1" "$AH_RL_T2" "$AH_RL_T3" \
+            "$AH_RR_T1" "$AH_RR_T2" "$AH_RR_T3" \
+            "$AH_TW" "$(jesc "$_le")"
         ;;
     set)
         shift

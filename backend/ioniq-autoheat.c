@@ -17,15 +17,21 @@
  *          (b[0] & 0x0F; b[0]==0x00 = all doors closed & locked).
  *      Also attaches to Session D-Bus (/tmp/session_appmgr) for ApplicationManager ign_status
  *      and initial ask_ign_status sync.
- *   3. At IGN ON + 5s (plus a 60s post-ignition boarding window for newly opened `door`-mode
- *      passenger/rear doors, then completely disarmed until IGN OFF):
- *        - Primes read-only SetDATCInitialRequest + SetUSMInitialRequest on com.lge.car.micom /Can.
+ *   3. At IGN ON + 5s (plus event-driven full-trip passenger boarding whenever a passenger/rear
+ *      door opens while IGN is ON, or via can1 SBR/seatbelt signals where wired):
+ *        - Primes read-only SetDATCInitialRequest + SetUSMInitialRequest + SetClusterInitialRequest.
  *        - Reads SocketCAN (AF_CAN ifindex=0):
  *            * Outside temp: 0x31C / 0x0C431A02 (d[0]*0.5 - 41.0 C, valid d[0]=3..202) with
  *              fallback 0x226 / 0x08822501 (d[3] - 40.0 C, valid d[3]=1..140; rejects 0/0xFF).
  *            * Seat SHVU options & live states: 0x496 (Drv), 0x475 (Pas), 0x438 (RL), 0x453 (RR)
  *              -> opt = d[0] & 0x07 (2-step vs 3-step heat), state = (d[0] >> 3) & 0x0F (2 = Off).
+ *            * Per-seat Low / Med / High outside-temperature thresholds (drv_t1..3, pas_t1..3,
+ *              rl_t1..3, rr_t1..3, plus t_wheel).
  *            * Steering wheel heater live state: 0x418 ((d[1] & 0x04) != 0 -> ON).
+ *            * Occupancy signals: MICOM 0x834B per-door bitmaps + can0 0x411 3M door switches,
+ *              plus can1 ValetModeCommon SBR/seatbelt signals (0x411 Warn_PassStOccSta /
+ *              Warn_AsstStBltSwSta, 0x418 Warn_RrLftSBRMATSwSta / Warn_RrRhtSBRMATSwSta,
+ *              0x541 CF_Gway_AstSeatBeltSw) on platforms with wired can1.
  *        - Never overwrites a seat or wheel already ON (e.g. Bluelink Remote Climate or manual tap).
  *        - Sends AppHomeScreen's exact 3DHigh SetCANMicomRecv pulses:
  *            * 0x04A2 d4/d5 seat state (6=Low, 7=Med on 3-step, 8=High / 2-step Level 2),
@@ -59,6 +65,7 @@
 #ifdef __linux__
 #include <linux/can.h>
 #include <linux/can/raw.h>
+#include <net/if.h>
 #include <sys/xattr.h>
 #endif
 
@@ -80,10 +87,13 @@ typedef struct {
     ZoneMode seat_mode[NUM_SEATS];
     ZoneMode wheel_mode;
     ZoneMode driver_only_mode;
-    int t_lvl1;  /* Low  when temp_c < t_lvl1 (default 10 C) */
-    int t_lvl2;  /* Med  when temp_c < t_lvl2 (default  5 C) */
-    int t_lvl3;  /* High when temp_c < t_lvl3 (default  0 C) */
-    int t_wheel; /* Steering wheel ON when temp_c < t_wheel (default 10 C) */
+    int t_lvl1;              /* Global/Driver Low  when temp_c < t_lvl1 (default 10 C) */
+    int t_lvl2;              /* Global/Driver Med  when temp_c < t_lvl2 (default  5 C) */
+    int t_lvl3;              /* Global/Driver High when temp_c < t_lvl3 (default  0 C) */
+    int seat_t1[NUM_SEATS];  /* Per-seat Low  threshold (< seat_t1[z], default 10 C) */
+    int seat_t2[NUM_SEATS];  /* Per-seat Med  threshold (< seat_t2[z], default  5 C) */
+    int seat_t3[NUM_SEATS];  /* Per-seat High threshold (< seat_t3[z], default  0 C) */
+    int t_wheel;             /* Steering wheel ON when temp_c < t_wheel (default 10 C) */
 } AutoHeatConfig;
 
 typedef struct {
@@ -117,6 +127,10 @@ typedef struct {
     int driver_only_seen;
     int driver_only_on;
 
+    uint8_t can_door_open_mask; /* Bitmask (1<<zone) from can0 3M 0x411 door switches */
+    uint8_t sbr_seen_mask;      /* Bitmask (1<<zone) when can1 SBR/seatbelt frames are present */
+    uint8_t sbr_occ_mask;       /* Bitmask (1<<zone) occupied via can1 SBR pressure mat / belt */
+
     int saw_3dhigh;
     int saw_2d;
     int frames_total;
@@ -134,8 +148,7 @@ typedef struct {
 #define EXIT_COOLDOWN_MS    90000LL   /* Ignore exit door openings for 90s after IGN OFF unless locked */
 #define PRE_IGN_EXPIRE_MS   600000LL  /* Pre-ignition door open valid for 10 min before IGN ON */
 #define IGN_SETTLE_MS       5000LL    /* Wait 5s after IGN ON for DATC/SHVU/ICU CAN readiness */
-#define BOARDING_WINDOW_MS  60000LL   /* 60s post-ignition window for late-boarding passengers */
-#define BOARDING_SETTLE_MS  1500LL    /* 1.5s settle after passenger door opens post-ignition */
+#define BOARDING_SETTLE_MS  1500LL    /* 1.5s settle after passenger door opens during trip */
 #define LOG_MAX_BYTES       131072L   /* 128 KB log cap on /rw_data */
 
 static volatile sig_atomic_t g_stop_flag = 0;
@@ -277,7 +290,12 @@ static void write_last_event(const char *detail) {
 
 static void config_init_defaults(AutoHeatConfig *cfg) {
     memset(cfg, 0, sizeof(*cfg));
-    for (int i = 0; i < NUM_SEATS; i++) cfg->seat_mode[i] = MODE_OFF;
+    for (int i = 0; i < NUM_SEATS; i++) {
+        cfg->seat_mode[i] = MODE_OFF;
+        cfg->seat_t1[i] = 10;
+        cfg->seat_t2[i] = 5;
+        cfg->seat_t3[i] = 0;
+    }
     cfg->wheel_mode = MODE_OFF;
     cfg->driver_only_mode = MODE_OFF;
     cfg->t_lvl1 = 10;
@@ -301,12 +319,17 @@ static void config_normalize(AutoHeatConfig *cfg) {
             cfg->seat_mode[i] = MODE_OFF;
         }
     }
-    cfg->t_lvl1 = clamp_temp(cfg->t_lvl1);
-    cfg->t_lvl2 = clamp_temp(cfg->t_lvl2);
-    cfg->t_lvl3 = clamp_temp(cfg->t_lvl3);
+    for (int i = 0; i < NUM_SEATS; i++) {
+        cfg->seat_t1[i] = clamp_temp(cfg->seat_t1[i]);
+        cfg->seat_t2[i] = clamp_temp(cfg->seat_t2[i]);
+        cfg->seat_t3[i] = clamp_temp(cfg->seat_t3[i]);
+        if (cfg->seat_t2[i] > cfg->seat_t1[i]) cfg->seat_t2[i] = cfg->seat_t1[i];
+        if (cfg->seat_t3[i] > cfg->seat_t2[i]) cfg->seat_t3[i] = cfg->seat_t2[i];
+    }
+    cfg->t_lvl1 = cfg->seat_t1[ZONE_DRV];
+    cfg->t_lvl2 = cfg->seat_t2[ZONE_DRV];
+    cfg->t_lvl3 = cfg->seat_t3[ZONE_DRV];
     cfg->t_wheel = clamp_temp(cfg->t_wheel);
-    if (cfg->t_lvl2 > cfg->t_lvl1) cfg->t_lvl2 = cfg->t_lvl1;
-    if (cfg->t_lvl3 > cfg->t_lvl2) cfg->t_lvl3 = cfg->t_lvl2;
 }
 
 static ZoneMode parse_mode_str(const char *s, int allow_door_always) {
@@ -343,6 +366,9 @@ static const char *mode_to_str(ZoneMode m) {
 static void config_parse_text(AutoHeatConfig *cfg, const char *text) {
     config_init_defaults(cfg);
     if (!text) return;
+    int has_t1[NUM_SEATS] = {0, 0, 0, 0};
+    int has_t2[NUM_SEATS] = {0, 0, 0, 0};
+    int has_t3[NUM_SEATS] = {0, 0, 0, 0};
     const char *p = text;
     while (*p) {
         const char *nl = strchr(p, '\n');
@@ -372,9 +398,30 @@ static void config_parse_text(AutoHeatConfig *cfg, const char *text) {
                 else if (strcmp(k, "pas") == 0) cfg->seat_mode[ZONE_PAS] = parse_mode_str(v, 1);
                 else if (strcmp(k, "rl") == 0) cfg->seat_mode[ZONE_RL] = parse_mode_str(v, 1);
                 else if (strcmp(k, "rr") == 0) cfg->seat_mode[ZONE_RR] = parse_mode_str(v, 1);
-                else if (strcmp(k, "t_lvl1") == 0) cfg->t_lvl1 = atoi(v);
-                else if (strcmp(k, "t_lvl2") == 0) cfg->t_lvl2 = atoi(v);
-                else if (strcmp(k, "t_lvl3") == 0) cfg->t_lvl3 = atoi(v);
+                else if (strcmp(k, "t_lvl1") == 0) {
+                    int tv = atoi(v);
+                    cfg->t_lvl1 = tv;
+                    for (int z = 0; z < NUM_SEATS; z++) if (!has_t1[z]) cfg->seat_t1[z] = tv;
+                } else if (strcmp(k, "t_lvl2") == 0) {
+                    int tv = atoi(v);
+                    cfg->t_lvl2 = tv;
+                    for (int z = 0; z < NUM_SEATS; z++) if (!has_t2[z]) cfg->seat_t2[z] = tv;
+                } else if (strcmp(k, "t_lvl3") == 0) {
+                    int tv = atoi(v);
+                    cfg->t_lvl3 = tv;
+                    for (int z = 0; z < NUM_SEATS; z++) if (!has_t3[z]) cfg->seat_t3[z] = tv;
+                } else if (strcmp(k, "drv_t1") == 0) { cfg->seat_t1[ZONE_DRV] = atoi(v); has_t1[ZONE_DRV] = 1; }
+                else if (strcmp(k, "drv_t2") == 0)   { cfg->seat_t2[ZONE_DRV] = atoi(v); has_t2[ZONE_DRV] = 1; }
+                else if (strcmp(k, "drv_t3") == 0)   { cfg->seat_t3[ZONE_DRV] = atoi(v); has_t3[ZONE_DRV] = 1; }
+                else if (strcmp(k, "pas_t1") == 0)   { cfg->seat_t1[ZONE_PAS] = atoi(v); has_t1[ZONE_PAS] = 1; }
+                else if (strcmp(k, "pas_t2") == 0)   { cfg->seat_t2[ZONE_PAS] = atoi(v); has_t2[ZONE_PAS] = 1; }
+                else if (strcmp(k, "pas_t3") == 0)   { cfg->seat_t3[ZONE_PAS] = atoi(v); has_t3[ZONE_PAS] = 1; }
+                else if (strcmp(k, "rl_t1") == 0)    { cfg->seat_t1[ZONE_RL] = atoi(v);  has_t1[ZONE_RL] = 1; }
+                else if (strcmp(k, "rl_t2") == 0)    { cfg->seat_t2[ZONE_RL] = atoi(v);  has_t2[ZONE_RL] = 1; }
+                else if (strcmp(k, "rl_t3") == 0)    { cfg->seat_t3[ZONE_RL] = atoi(v);  has_t3[ZONE_RL] = 1; }
+                else if (strcmp(k, "rr_t1") == 0)    { cfg->seat_t1[ZONE_RR] = atoi(v);  has_t1[ZONE_RR] = 1; }
+                else if (strcmp(k, "rr_t2") == 0)    { cfg->seat_t2[ZONE_RR] = atoi(v);  has_t2[ZONE_RR] = 1; }
+                else if (strcmp(k, "rr_t3") == 0)    { cfg->seat_t3[ZONE_RR] = atoi(v);  has_t3[ZONE_RR] = 1; }
                 else if (strcmp(k, "t_wheel") == 0) cfg->t_wheel = atoi(v);
             }
         }
@@ -416,11 +463,16 @@ static int config_any_enabled(const AutoHeatConfig *cfg) {
  * Pure Hardware Protocol Logic (Seats, Wheel, CAN Decoding, Door Boarding)
  * ============================================================================ */
 
-static int desired_seat_level(double temp_c, const AutoHeatConfig *cfg) {
-    if (temp_c < (double)cfg->t_lvl3) return 3;
-    if (temp_c < (double)cfg->t_lvl2) return 2;
-    if (temp_c < (double)cfg->t_lvl1) return 1;
+static int desired_seat_level_zone(double temp_c, const AutoHeatConfig *cfg, int zone) {
+    if (zone < 0 || zone >= NUM_SEATS) return 0;
+    if (temp_c < (double)cfg->seat_t3[zone]) return 3;
+    if (temp_c < (double)cfg->seat_t2[zone]) return 2;
+    if (temp_c < (double)cfg->seat_t1[zone]) return 1;
     return 0;
+}
+
+static int desired_seat_level(double temp_c, const AutoHeatConfig *cfg) {
+    return desired_seat_level_zone(temp_c, cfg, ZONE_DRV);
 }
 
 static int seat_heat_steps(uint8_t opt) {
@@ -568,7 +620,8 @@ static void can_snapshot_finalize(CanSnapshot *snap) {
  *   there is zero overlap with 11-bit IDs (0x000..0x7FF). Always mask with 0x1FFFFFFF and match
  *   both 11-bit and 29-bit IDs regardless of CAN_EFF_FLAG.
  */
-static void parse_can_frame(uint32_t raw_id, int is_eff, uint8_t dlc, const uint8_t d[8], CanSnapshot *snap) {
+static void parse_can_frame_bus(uint32_t raw_id, int is_eff, int is_can1, uint8_t dlc,
+                                const uint8_t d[8], CanSnapshot *snap) {
     (void)is_eff;
     if (raw_id & 0x60000000u) return; /* Ignore RTR (0x40000000) and ERR (0x20000000) */
     uint32_t id = raw_id & 0x1FFFFFFFu;
@@ -609,11 +662,78 @@ static void parse_can_frame(uint32_t raw_id, int is_eff, uint8_t dlc, const uint
         }
     }
 
-    /* ICU_08_200ms (0x418): steering wheel heater status (d[1] bit 2 = 0x04) */
+    /* ICU_08_200ms (0x418): steering wheel heater status (d[1] bit 2 = 0x04),
+     * plus Rear Left / Rear Right SBR pressure mat & belt status when received on can1
+     * (TmsFgApp canInterface::set_ICU_08_200ms / ValetModeCommon::checkBeltAndSeatStatus). */
     if (id == 0x418u && dlc >= 2) {
         snap->wheel_seen = 1;
         snap->wheel_on = (d[1] & 0x04) ? 1 : 0;
         snap->saw_3dhigh = 1;
+        if (is_can1 && dlc >= 3) {
+            uint8_t rl_sbr = (uint8_t)((d[2] >> 2) & 0x03u);
+            uint8_t rr_sbr = (uint8_t)((d[2] >> 4) & 0x03u);
+            if (rl_sbr != 3u) {
+                snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_RL);
+                if (rl_sbr == 1u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_RL);
+                else              snap->sbr_occ_mask &= (uint8_t)~(1u << ZONE_RL);
+            }
+            if (rr_sbr != 3u) {
+                snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_RR);
+                if (rr_sbr == 1u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_RR);
+                else              snap->sbr_occ_mask &= (uint8_t)~(1u << ZONE_RR);
+            }
+        }
+    }
+
+    /* ICU_02_200ms (0x411):
+     *   - On can0 (MICOM SPI 3M E-GMP layout, TmsFgApp check_ICU_02_200ms_3M):
+     *     d[3] bits 1:0 = Drv door, d[4] bits 3:2 = Pas door, d[6] bits 5:4 = RL door, d[7] bits 1:0 = RR door.
+     *   - On can1 (direct vehicle CAN, TmsFgApp canInterface::set_ICU_02_200ms):
+     *     d[4] bits 5:4 = Warn_AsstStBltSwSta, d[5] bits 3:2 = Warn_DrvStBltSwSta,
+     *     d[5] bits 7:6 = Warn_PassStOccSta (1 = front passenger seat pressure sensor occupied). */
+    if (id == 0x411u && dlc >= 8) {
+        if (!is_can1) {
+            uint8_t dm = 0;
+            if ((d[3] & 0x03u) == 1u)        dm |= (uint8_t)(1u << ZONE_DRV);
+            if (((d[4] >> 2) & 0x03u) == 1u) dm |= (uint8_t)(1u << ZONE_PAS);
+            if (((d[6] >> 4) & 0x03u) == 1u) dm |= (uint8_t)(1u << ZONE_RL);
+            if ((d[7] & 0x03u) == 1u)        dm |= (uint8_t)(1u << ZONE_RR);
+            snap->can_door_open_mask = dm;
+        } else {
+            uint8_t ast_blt = (uint8_t)((d[4] >> 4) & 0x03u);
+            uint8_t drv_blt = (uint8_t)((d[5] >> 2) & 0x03u);
+            uint8_t pas_occ = (uint8_t)((d[5] >> 6) & 0x03u);
+            if (drv_blt != 3u) {
+                snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_DRV);
+                if (drv_blt == 1u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_DRV);
+            }
+            if (ast_blt != 3u || pas_occ != 3u) {
+                snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_PAS);
+                if (ast_blt == 1u || pas_occ == 1u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_PAS);
+                else                                snap->sbr_occ_mask &= (uint8_t)~(1u << ZONE_PAS);
+            }
+        }
+    }
+
+    /* ICU_03_200ms (0x412) & CGW1 (0x541) on can1 (TmsFgApp ValetModeCommon) */
+    if (is_can1 && id == 0x412u && dlc >= 3) {
+        uint8_t drv_occ = (uint8_t)((d[2] >> 2) & 0x07u);
+        if (drv_occ != 7u) {
+            snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_DRV);
+            if (drv_occ == 1u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_DRV);
+        }
+    }
+    if (is_can1 && id == 0x541u && dlc >= 2) {
+        uint8_t drv_sw = (uint8_t)((d[1] >> 2) & 0x03u);
+        uint8_t ast_sw = (uint8_t)((d[1] >> 6) & 0x03u);
+        if (drv_sw != 3u) {
+            snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_DRV);
+            if (drv_sw != 0u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_DRV);
+        }
+        if (ast_sw != 3u) {
+            snap->sbr_seen_mask |= (uint8_t)(1u << ZONE_PAS);
+            if (ast_sw == 2u) snap->sbr_occ_mask |= (uint8_t)(1u << ZONE_PAS);
+        }
     }
 
     /* 3DHigh / 3DExtend DATC climate frames (0x380..0x384 and 29-bit 0x0E038001..0x0E038401) */
@@ -644,6 +764,10 @@ static void parse_can_frame(uint32_t raw_id, int is_eff, uint8_t dlc, const uint
     if ((id >= 0x131u && id <= 0x135u) || id == 0x15Eu || id == 0x19Eu) {
         snap->saw_2d = 1;
     }
+}
+
+static void parse_can_frame(uint32_t raw_id, int is_eff, uint8_t dlc, const uint8_t d[8], CanSnapshot *snap) {
+    parse_can_frame_bus(raw_id, is_eff, 0, dlc, d, snap);
 }
 
 static void door_tracker_init(DoorTracker *dt) {
@@ -720,10 +844,19 @@ static int door_zone_is_boarded(const DoorTracker *dt, int zone, int64_t eval_ms
     return 0;
 }
 
-static int door_any_passenger_boarded(const DoorTracker *dt, int64_t eval_ms) {
-    if (!dt) return 0;
+static int zone_is_occupied(const DoorTracker *dt, const CanSnapshot *snap, int zone, int64_t eval_ms) {
+    if (zone < 0 || zone >= NUM_SEATS) return 0;
+    if (dt && door_zone_is_boarded(dt, zone, eval_ms)) return 1;
+    if (snap) {
+        if (snap->can_door_open_mask & (1u << zone)) return 1;
+        if (snap->sbr_occ_mask & (1u << zone)) return 1;
+    }
+    return 0;
+}
+
+static int any_passenger_occupied(const DoorTracker *dt, const CanSnapshot *snap, int64_t eval_ms) {
     for (int z = ZONE_PAS; z < NUM_SEATS; z++) {
-        if (door_zone_is_boarded(dt, z, eval_ms)) return 1;
+        if (zone_is_occupied(dt, snap, z, eval_ms)) return 1;
     }
     return 0;
 }
@@ -1384,6 +1517,7 @@ static int prime_and_read_can_snapshot(DbusConn *prime_bus, const AutoHeatConfig
 #ifdef __linux__
     int s = open_live_can_socket();
     if (s < 0) return s;
+    int can1_ifidx = (int)if_nametoindex("can1");
 
     if (prime_bus && prime_bus->fd >= 0) {
         (void)micom_prime_initial(prime_bus);
@@ -1401,12 +1535,16 @@ static int prime_and_read_can_snapshot(DbusConn *prime_bus, const AutoHeatConfig
             dfd.events = POLLIN;
             if (poll(&dfd, 1, 0) <= 0) break;
             struct can_frame cf;
-            ssize_t n = read(s, &cf, sizeof(cf));
+            struct sockaddr_can src_addr;
+            socklen_t src_len = sizeof(src_addr);
+            memset(&src_addr, 0, sizeof(src_addr));
+            ssize_t n = recvfrom(s, &cf, sizeof(cf), 0, (struct sockaddr *)&src_addr, &src_len);
             if (n != (ssize_t)sizeof(cf)) break;
             if (cf.can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG)) continue;
             int is_eff = (cf.can_id & CAN_EFF_FLAG) ? 1 : 0;
+            int is_can1 = (can1_ifidx > 0 && src_addr.can_ifindex == can1_ifidx) ? 1 : 0;
             uint8_t dlc = cf.can_dlc <= 8 ? cf.can_dlc : 8;
-            parse_can_frame(cf.can_id, is_eff, dlc, cf.data, snap);
+            parse_can_frame_bus(cf.can_id, is_eff, is_can1, dlc, cf.data, snap);
         }
 
         int64_t now = monotonic_ms();
@@ -1518,9 +1656,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
         return 0;
     }
 
-    int seat_lvl = snap.has_temp ? desired_seat_level(snap.temp_c, cfg) : 0;
     int want_wheel = (snap.has_temp && cfg->wheel_mode == MODE_AUTO && !(*wheel_done) &&
                       snap.temp_c < (double)cfg->t_wheel) ? 1 : 0;
+    int any_heat_wanted = want_wheel;
 
     uint8_t target_seat_state[NUM_SEATS] = {0, 0, 0, 0};
     int seat_sent[NUM_SEATS] = {0, 0, 0, 0};
@@ -1536,23 +1674,27 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
             if (zm == MODE_OFF || zone_done[z]) continue;
 
             if (zm == MODE_DOOR) {
-                if (!dt || !door_zone_is_boarded(dt, z, now)) {
-                    log_msg("ZONE %s [%s]: door not opened for this trip -> keeping off", kZoneShort[z], reason);
+                if (!zone_is_occupied(dt, &snap, z, now)) {
+                    log_msg("ZONE %s [%s]: unoccupied (no door/SBR for this trip) -> keeping off", kZoneShort[z], reason);
                     continue;
                 }
             }
 
-            /* From here, this zone was eligible to be evaluated (auto / always / boarded door) */
-            if (seat_lvl <= 0) {
+            /* From here, this zone was eligible to be evaluated (auto / always / occupied) */
+            int z_lvl = desired_seat_level_zone(snap.temp_c, cfg, z);
+            if (z_lvl <= 0) {
+                log_msg("ZONE %s [%s]: temp=%.1f C >= %d C threshold -> keeping off",
+                        kZoneShort[z], reason, snap.temp_c, cfg->seat_t1[z]);
                 zone_done[z] = 1;
                 continue;
             }
+            any_heat_wanted = 1;
             if (!snap.seat_seen[z]) {
                 log_msg("ZONE %s [%s]: SHVU frame not present on CAN -> skipped", kZoneShort[z], reason);
                 zone_done[z] = 1;
                 continue;
             }
-            uint8_t tgt = seat_target_can_state(seat_lvl, snap.seat_opt[z]);
+            uint8_t tgt = seat_target_can_state(z_lvl, snap.seat_opt[z]);
             if (tgt == 0) {
                 log_msg("ZONE %s [%s]: seat option %u has no heater -> skipped", kZoneShort[z], reason, snap.seat_opt[z]);
                 zone_done[z] = 1;
@@ -1581,8 +1723,10 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
                     int disp_lvl = (tgt == 6) ? 1 : ((tgt == 7) ? 2 : (seat_heat_steps(snap.seat_opt[z]) == 2 ? 2 : 3));
                     apos += (size_t)snprintf(actions + apos, sizeof(actions) - apos, "%s%s L%d",
                                              apos > 0 ? ", " : "", kZoneShort[z], disp_lvl);
-                    log_msg("TX %s [%s]: temp=%.1f C opt=%u -> 0x04A2 state=%u (L%d) OK",
-                            kZoneShort[z], reason, snap.temp_c, snap.seat_opt[z], tgt, disp_lvl);
+                    log_msg("TX %s [%s]: temp=%.1f C (T=%d/%d/%d) opt=%u -> 0x04A2 state=%u (L%d) OK",
+                            kZoneShort[z], reason, snap.temp_c,
+                            cfg->seat_t1[z], cfg->seat_t2[z], cfg->seat_t3[z],
+                            snap.seat_opt[z], tgt, disp_lvl);
                 } else {
                     log_msg("WARN %s [%s]: SetCANMicomRecv 0x04A2 failed (%d/%d)", kZoneShort[z], reason, rc1, rc2);
                 }
@@ -1623,12 +1767,12 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
 
     /*
      * Optional Solo-Driver "Driver Only" Climate (0x041D):
-     *   - Solo trip (no passenger/rear door boarded): turns Driver Only ON if HVAC is active and not already ON.
-     *   - Passenger/rear door boarded (pre-ignition or within 60s post-ignition window): turns Driver Only OFF
+     *   - Solo trip (no passenger/rear occupancy via door or can1 SBR): turns Driver Only ON if HVAC is active.
+     *   - Passenger/rear occupied (pre-ignition or at ANY point during the drive): turns Driver Only OFF
      *     if HVAC is active and Driver Only is currently ON, restoring full-cabin airflow automatically.
      */
     if (cfg->driver_only_mode == MODE_SOLO && drv_only_state) {
-        int pas_boarded = door_any_passenger_boarded(dt, now);
+        int pas_boarded = any_passenger_occupied(dt, &snap, now);
         if (!pas_boarded && *drv_only_state == 0) {
             if (!snap.hvac_seen) {
                 log_msg("DRIVER_ONLY [%s]: 0x383/0x384 DATC frame not present -> skipped", reason);
@@ -1730,9 +1874,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
         } else {
             snprintf(summary_out, summary_cap, "%s", actions);
         }
-    } else if (snap.has_temp && seat_lvl <= 0 && !want_wheel) {
+    } else if (snap.has_temp && !any_heat_wanted && heaters_cfg) {
         snprintf(summary_out, summary_cap, "%.1f C: warm (off)", snap.temp_c);
-        log_msg("SKIP [%s]: temp=%.1f C >= thresholds (no heating needed)", reason, snap.temp_c);
+        log_msg("SKIP [%s]: temp=%.1f C >= enabled thresholds (no heating needed)", reason, snap.temp_c);
     } else if (snap.has_temp) {
         snprintf(summary_out, summary_cap, "%.1f C: no change", snap.temp_c);
     } else {
@@ -1766,9 +1910,11 @@ static int cmd_probe(void) {
     const char *plat = (detect_oem_2d_proc() || (snap.saw_2d && !snap.saw_3dhigh))
                        ? "2d" : (snap.saw_3dhigh ? "3dhigh" : "unknown");
     printf("{\"ok\":true,\"has_temp\":%s,\"temp_c\":%.1f,\"platform\":\"%s\",\"frames\":%d,"
+           "\"occupancy\":{\"can_doors\":%u,\"sbr_seen\":%u,\"sbr_occ\":%u},"
            "\"hvac\":{\"seen\":%s,\"active\":%s,\"driver_only_seen\":%s,\"driver_only\":%s},"
            "\"wheel\":{\"seen\":%s,\"on\":%s},\"seats\":[",
            snap.has_temp ? "true" : "false", snap.temp_c, plat, snap.frames_total,
+           (unsigned)snap.can_door_open_mask, (unsigned)snap.sbr_seen_mask, (unsigned)snap.sbr_occ_mask,
            snap.hvac_seen ? "true" : "false", snap.hvac_active ? "true" : "false",
            snap.driver_only_seen ? "true" : "false", snap.driver_only_on ? "true" : "false",
            snap.wheel_seen ? "true" : "false", snap.wheel_on ? "true" : "false");
@@ -1831,12 +1977,13 @@ static int cmd_watch(void) {
 
     char pgf[PATH_MAX];
     write_pidfile(pgf, sizeof(pgf));
-    log_msg("==== autoheat watcher started (pid=%d drv=%s wheel=%s pas=%s rl=%s rr=%s drv_only=%s T=%d/%d/%d W=%d) ====",
+    log_msg("==== autoheat watcher started (pid=%d drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] drv_only=%s) ====",
             (int)getpid(),
-            mode_to_str(cfg.seat_mode[ZONE_DRV]), mode_to_str(cfg.wheel_mode),
-            mode_to_str(cfg.seat_mode[ZONE_PAS]), mode_to_str(cfg.seat_mode[ZONE_RL]),
-            mode_to_str(cfg.seat_mode[ZONE_RR]), mode_to_str(cfg.driver_only_mode),
-            cfg.t_lvl1, cfg.t_lvl2, cfg.t_lvl3, cfg.t_wheel);
+            mode_to_str(cfg.seat_mode[ZONE_DRV]), cfg.seat_t1[ZONE_DRV], cfg.seat_t2[ZONE_DRV], cfg.seat_t3[ZONE_DRV],
+            mode_to_str(cfg.seat_mode[ZONE_PAS]), cfg.seat_t1[ZONE_PAS], cfg.seat_t2[ZONE_PAS], cfg.seat_t3[ZONE_PAS],
+            mode_to_str(cfg.seat_mode[ZONE_RL]),  cfg.seat_t1[ZONE_RL],  cfg.seat_t2[ZONE_RL],  cfg.seat_t3[ZONE_RL],
+            mode_to_str(cfg.seat_mode[ZONE_RR]),  cfg.seat_t1[ZONE_RR],  cfg.seat_t2[ZONE_RR],  cfg.seat_t3[ZONE_RR],
+            mode_to_str(cfg.wheel_mode), cfg.t_wheel, mode_to_str(cfg.driver_only_mode));
 
     if (is_mock_mode()) {
         DoorTracker mdt;
@@ -1865,7 +2012,6 @@ static int cmd_watch(void) {
 
     int ign_on = 0;
     int synced_initial_ign = 0;
-    int64_t ign_on_ms = 0;
     int64_t eval_due_ms = 0;
     const char *eval_reason = "ign_on";
     int initial_pass_done = 0;
@@ -1878,11 +2024,12 @@ static int cmd_watch(void) {
         if (g_reload_flag) {
             g_reload_flag = 0;
             config_load(&cfg);
-            log_msg("reloaded autoheat.conf (drv=%s wheel=%s pas=%s rl=%s rr=%s drv_only=%s T=%d/%d/%d W=%d)",
-                    mode_to_str(cfg.seat_mode[ZONE_DRV]), mode_to_str(cfg.wheel_mode),
-                    mode_to_str(cfg.seat_mode[ZONE_PAS]), mode_to_str(cfg.seat_mode[ZONE_RL]),
-                    mode_to_str(cfg.seat_mode[ZONE_RR]), mode_to_str(cfg.driver_only_mode),
-                    cfg.t_lvl1, cfg.t_lvl2, cfg.t_lvl3, cfg.t_wheel);
+            log_msg("reloaded autoheat.conf (drv=%s[%d/%d/%d] pas=%s[%d/%d/%d] rl=%s[%d/%d/%d] rr=%s[%d/%d/%d] wheel=%s[%d] drv_only=%s)",
+                    mode_to_str(cfg.seat_mode[ZONE_DRV]), cfg.seat_t1[ZONE_DRV], cfg.seat_t2[ZONE_DRV], cfg.seat_t3[ZONE_DRV],
+                    mode_to_str(cfg.seat_mode[ZONE_PAS]), cfg.seat_t1[ZONE_PAS], cfg.seat_t2[ZONE_PAS], cfg.seat_t3[ZONE_PAS],
+                    mode_to_str(cfg.seat_mode[ZONE_RL]),  cfg.seat_t1[ZONE_RL],  cfg.seat_t2[ZONE_RL],  cfg.seat_t3[ZONE_RL],
+                    mode_to_str(cfg.seat_mode[ZONE_RR]),  cfg.seat_t1[ZONE_RR],  cfg.seat_t2[ZONE_RR],  cfg.seat_t3[ZONE_RR],
+                    mode_to_str(cfg.wheel_mode), cfg.t_wheel, mode_to_str(cfg.driver_only_mode));
             if (!config_any_enabled(&cfg)) break;
         }
 
@@ -1908,7 +2055,6 @@ static int cmd_watch(void) {
                         synced_initial_ign = 1;
                         if (q == 1 && !ign_on) {
                             ign_on = 1;
-                            ign_on_ms = now;
                             initial_pass_done = 0;
                             memset(zone_done, 0, sizeof(zone_done));
                             wheel_done = 0;
@@ -1988,7 +2134,6 @@ static int cmd_watch(void) {
                                     ign_on = new_ign;
                                     door_tracker_on_ign_edge(&dt, ign_on, now);
                                     if (ign_on) {
-                                        ign_on_ms = now;
                                         initial_pass_done = 0;
                                         memset(zone_done, 0, sizeof(zone_done));
                                         wheel_done = 0;
@@ -2005,8 +2150,7 @@ static int cmd_watch(void) {
                                 }
                             } else if (strcmp(mv.member_name, "NotifyTMUBCANCARIFEvent") == 0) {
                                 int live_new = door_tracker_on_carif(&dt, b0, now, ign_on);
-                                if (ign_on && initial_pass_done && live_new != 0 &&
-                                    (now - ign_on_ms) <= BOARDING_WINDOW_MS) {
+                                if (ign_on && initial_pass_done && live_new != 0) {
                                     int need_board_eval = 0;
                                     for (int z = ZONE_PAS; z < NUM_SEATS; z++) {
                                         if (live_new & (1 << z)) {
@@ -2021,7 +2165,7 @@ static int cmd_watch(void) {
                                     if (need_board_eval && eval_due_ms == 0) {
                                         eval_due_ms = now + BOARDING_SETTLE_MS;
                                         eval_reason = "door_boarded";
-                                        log_msg("post-ignition door opened (mask=0x%X) within 60s window -> evaluating in 1.5s",
+                                        log_msg("mid-trip passenger door opened (mask=0x%X) -> evaluating in 1.5s",
                                                 live_new);
                                     }
                                 }
@@ -2055,7 +2199,6 @@ static int cmd_watch(void) {
                                 ign_on = (int)v;
                                 door_tracker_on_ign_edge(&dt, ign_on, now);
                                 if (ign_on) {
-                                    ign_on_ms = now;
                                     initial_pass_done = 0;
                                     memset(zone_done, 0, sizeof(zone_done));
                                     wheel_done = 0;
@@ -2118,6 +2261,23 @@ static int run_selftest(void) {
     CHECK(desired_seat_level(4.5, &cfg) == 2, "4.5 C -> L2");
     CHECK(desired_seat_level(0.0, &cfg) == 2, "0.0 C -> L2");
     CHECK(desired_seat_level(-0.5, &cfg) == 3, "-0.5 C -> L3");
+
+    /* Per-seat granular thresholds (@blfarkas example: Driver 10/5/0 C, Passenger 7/3/-2 C, Rear independent) */
+    config_parse_text(&cfg,
+        "drv=auto\npas=door\nrl=door\nrr=door\n"
+        "drv_t1=10\ndrv_t2=5\ndrv_t3=0\n"
+        "pas_t1=7\npas_t2=3\npas_t3=-2\n"
+        "rl_t1=6\nrl_t2=2\nrl_t3=-4\n"
+        "rr_t1=8\nrr_t2=4\nrr_t3=-1\n");
+    CHECK(desired_seat_level_zone(8.0, &cfg, ZONE_DRV) == 1, "8.0 C -> Drv L1 (<10)");
+    CHECK(desired_seat_level_zone(8.0, &cfg, ZONE_PAS) == 0, "8.0 C -> Pas Off (>=7)");
+    CHECK(desired_seat_level_zone(4.0, &cfg, ZONE_DRV) == 2, "4.0 C -> Drv L2 (<5)");
+    CHECK(desired_seat_level_zone(4.0, &cfg, ZONE_PAS) == 1, "4.0 C -> Pas L1 (<7)");
+    CHECK(desired_seat_level_zone(-1.0, &cfg, ZONE_DRV) == 3, "-1.0 C -> Drv L3 (<0)");
+    CHECK(desired_seat_level_zone(-1.0, &cfg, ZONE_PAS) == 2, "-1.0 C -> Pas L2 (<3, >=-2)");
+    CHECK(desired_seat_level_zone(-2.5, &cfg, ZONE_PAS) == 3, "-2.5 C -> Pas L3 (<-2)");
+    CHECK(desired_seat_level_zone(5.5, &cfg, ZONE_RL) == 1 && desired_seat_level_zone(6.5, &cfg, ZONE_RL) == 0, "RL 6/2/-4");
+    CHECK(desired_seat_level_zone(-1.5, &cfg, ZONE_RR) == 3 && desired_seat_level_zone(-0.5, &cfg, ZONE_RR) == 2, "RR 8/4/-1");
 
     /* 2. 2-step vs 3-step vs vent-only seat option mapping */
     CHECK(seat_target_can_state(2, 0) == 0, "opt 0 has no heater");
@@ -2226,14 +2386,37 @@ static int run_selftest(void) {
     (void)door_tracker_on_carif(&dt, 0x0Fu, 104000, 0);
     CHECK(door_zone_is_boarded(&dt, ZONE_DRV, 110000) == 1, "driver boarded");
     CHECK(door_zone_is_boarded(&dt, ZONE_PAS, 110000) == 0, "passenger NOT boarded");
-    CHECK(door_any_passenger_boarded(&dt, 110000) == 0, "solo driver -> no passenger boarded");
+    CHECK(any_passenger_occupied(&dt, NULL, 110000) == 0, "solo driver -> no passenger boarded");
 
-    /* IGN ON at t=110s; Rear Left passenger opens door at t=125s -> live_new bit ZONE_RL */
+    /* IGN ON at t=110s; Rear Left passenger opens door 15 minutes into trip (t=1010s) -> full-trip boarding! */
     door_tracker_on_ign_edge(&dt, 1, 110000);
-    int lnew = door_tracker_on_carif(&dt, 0x4Fu, 125000, 1);
-    CHECK((lnew & (1 << ZONE_RL)) != 0, "late boarding RL detected");
-    CHECK(door_zone_is_boarded(&dt, ZONE_RL, 126500) == 1, "RL marked boarded");
-    CHECK(door_any_passenger_boarded(&dt, 126500) == 1, "late boarding cancels solo state");
+    int lnew = door_tracker_on_carif(&dt, 0x4Fu, 1010000, 1);
+    CHECK((lnew & (1 << ZONE_RL)) != 0, "mid-trip boarding RL detected without 60s cap");
+    CHECK(door_zone_is_boarded(&dt, ZONE_RL, 1011500) == 1, "RL marked boarded mid-trip");
+    CHECK(any_passenger_occupied(&dt, NULL, 1011500) == 1, "mid-trip boarding cancels solo state");
+
+    /* Verify can0 3M 0x411 door switches (from real 2021 IONIQ 5 capture) vs can1 SBR/seatbelt signals */
+    CanSnapshot s_occ;
+    memset(&s_occ, 0, sizeof(s_occ));
+    /* Real 2021 IONIQ 5 can0 0x411 frames: 00 02 40 50 00 00 10 00 -> RL door open, Pas/RR closed */
+    uint8_t c0_411_rl[8] = { 0x00, 0x02, 0x40, 0x50, 0x00, 0x00, 0x10, 0x00 };
+    parse_can_frame_bus(0x80000411u, 1, 0, 8, c0_411_rl, &s_occ);
+    CHECK(s_occ.can_door_open_mask == (1u << ZONE_RL) && s_occ.sbr_occ_mask == 0, "can0 3M 0x411 RL door");
+    uint8_t c0_411_closed[8] = { 0x00, 0x02, 0x40, 0x50, 0x00, 0x00, 0x00, 0x00 };
+    parse_can_frame_bus(0x80000411u, 1, 0, 8, c0_411_closed, &s_occ);
+    CHECK(s_occ.can_door_open_mask == 0, "can0 3M 0x411 all doors closed");
+
+    /* can1 ValetModeCommon SBR pressure mat (Warn_PassStOccSta=1 on 0x411, Warn_RrRhtSBRMATSwSta=1 on 0x418) */
+    uint8_t c1_411_pas[8] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00 }; /* d[5] bits 7:6 = 1 */
+    uint8_t c1_418_rr[8]  = { 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00 }; /* d[2] bits 5:4 = 1 */
+    parse_can_frame_bus(0x411u, 0, 1, 8, c1_411_pas, &s_occ);
+    parse_can_frame_bus(0x418u, 0, 1, 8, c1_418_rr, &s_occ);
+    DoorTracker empty_dt;
+    door_tracker_init(&empty_dt);
+    CHECK(zone_is_occupied(&empty_dt, &s_occ, ZONE_PAS, 200000) == 1, "can1 PassStOccSta marks Pas occupied");
+    CHECK(zone_is_occupied(&empty_dt, &s_occ, ZONE_RR, 200000) == 1, "can1 RrRhtSBRMAT marks RR occupied");
+    CHECK(zone_is_occupied(&empty_dt, &s_occ, ZONE_RL, 200000) == 0, "can1 RrLftSBRMAT=0 stays unoccupied");
+    CHECK(any_passenger_occupied(&empty_dt, &s_occ, 200000) == 1, "can1 SBR cancels solo Driver Only");
 
     /* End of trip: IGN OFF at t=500s, passenger opens door at t=510s to exit without locking */
     (void)door_tracker_on_carif(&dt, 0x0Fu, 499000, 1);

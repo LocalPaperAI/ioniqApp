@@ -4,6 +4,34 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.12] — 2026-12-25 — Per-Seat Auto-Heat Temperature Thresholds, Full-Trip Passenger Pickup & `can1` Seat-Sensor Support
+
+- **Independent temperature thresholds for every seat (`All Seats` | `Driver` | `Passenger` | `Rear L` | `Rear R`)** *(requested by `@blfarkas` in `#20`)*:
+  - Everyone in the car can now have their own outside-temperature thresholds for **Low (1 bar)**, **Med (2 bars)**, and **High (3 bars)** seat heating in **IONIQ Control → Vehicle & Controls → Auto-Heat on Ignition**:
+    - Tap **`All Seats`** above the temperature steppers to adjust all 4 seats together (same quick workflow as before), or tap **`Driver`**, **`Passenger`**, **`Rear L`**, or **`Rear R`** to customize that seat individually — for example:
+      - **Driver:** Low `< 10°C`, Med `< 5°C`, High `< 0°C`
+      - **Passenger:** Low `< 7°C`, Med `< 3°C`, High `< -2°C`
+      - **Rear Left & Rear Right:** independent thresholds per rear seat, plus a separate **Wheel** threshold.
+  - Existing `autoheat.conf` settings migrate automatically with zero reconfiguration, and all 6 languages (**English**, **Deutsch**, **Français**, **Italiano**, **Svenska**, **Türkçe**) are updated.
+- **Full-trip passenger pickup (no more 60-second limit after starting)** *(requested by `@blfarkas` in `#20`)*:
+  - Previously, **`Door`** seat heating and **`Driver Only` (`Solo`)** cabin climate checked for passenger doors opened before starting or within the first **60 seconds** after ignition.
+  - Now, passenger pickup works **across the entire drive** at **0% idle CPU**: if you pick up a passenger 15 minutes into a cold trip, opening their door automatically heats their **`Door`**-mode seat to that seat's configured level and turns **`Driver Only`** back **OFF** so they get cabin airflow right away.
+- **Hardware seat-occupancy (`SBR`) & seatbelt support on wired-`can1` vehicles** *(investigated in `#20`)*:
+  - On Gen5W_L models where the direct vehicle CAN bus (`can1`) is wired to the head unit, Auto-Heat now also reads the car's seat-pressure-mat (`SBR`) and seatbelt-buckle signals (`0x411` / `0x412` / `0x418` / `0x541`), matching stock Valet Mode's occupancy logic alongside per-door events (`0x834B` and `can0` `0x411` door switches). *(Note: on 2021–2023 IONIQ 5 where `can1` is unwired at the factory, the MICOM gateway on `can0` only forwards the 4 door switches, so full-trip door tracking handles occupancy automatically.)*
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-autoheat.c`, `backend/ioniq-autoheat.sh`:
+  - Replaces single global `t_lvl1..3` evaluation with per-zone `seat_t1[4]`, `seat_t2[4]`, `seat_t3[4]` (`drv_t1..3`, `pas_t1..3`, `rl_t1..3`, `rr_t1..3` in `autoheat.conf` and JSON output, backward-compatible with `t_lvl1..3` and monotonically clamped per seat `t3 <= t2 <= t1` across `-25..25 °C`) via `desired_seat_level_zone()`.
+  - Removes the `60 s` `BOARDING_WINDOW_MS` cutoff on `0x834B` (`NotifyTMUBCANCARIFEvent`) while `ign_on == 1`: any mid-trip passenger/rear door event updates `door_boarded` and triggers `run_ignition_pass(..., boarding_only=1)`, turning **`Driver Only`** OFF (`0x041D` `0xFC -> 0xFF`) and heating newly-occupied **`Door`**-mode seats without re-overriding seats already settled earlier in the drive.
+  - Uses `recvfrom(..., &caddr, ...)` + `if_nametoindex("can1")` (`parse_can_frame_bus()`) to distinguish `can0` (MICOM SPI gateway, where `3M` `0x411` `ICU_02_200ms_3M` carries the 4 door switches `d[3]&3`, `(d[4]>>2)&3`, `(d[6]>>4)&3`, `d[7]&3`) from `can1` (direct vehicle CAN, decoding `TmsFgApp` `ValetModeCommon::checkBeltAndSeatStatus()` signals: `0x411` `Warn_PassStOccSta` / `Warn_AsstStBltSwSta` / `Warn_DrvStBltSwSta`, `0x412` `Warn_DrvStOccSta`, `0x418` `Warn_RrLftSBRMATSwSta` / `Warn_RrRhtSBRMATSwSta`, and `0x541` `CGW1` belt switches into `snap.sbr_occ_mask`).
+  - Expands `--selftest` to cover per-seat differential thresholds (`10/5/0 °C` vs `7/3/-2 °C` vs `6/2/-4 °C` / `8/4/-1 °C`), mid-trip boarding at `t = 1010 s`, real 2021 IONIQ 5 `can0` `0x411` door frames, and `can1` `0x411`/`0x418` SBR occupancy frames.
+- `ui/IoniqControlApp.qml`, `backend/ioniqapp-ctl.sh`, `ui/lang_{de,fr,it,sv,tr}.js`: Adds the 5-pill threshold scope selector (`All Seats` | `Driver` | `Passenger` | `Rear L` | `Rear R`), auto-selects `Driver` on load when per-seat thresholds differ, and computes `ahMaxActiveT1` across active zones for the status subtitle.
+</details>
+
+---
+
 ## [v2.8.11] — 2026-12-25 — Auto-Heat Fix on IONIQ 5 / EV6, Solo-Driver `"Driver Only"` Climate, Battery Heater Power While Parked & Fast Boot Android Auto Fix
 
 - **Fixes Auto-Heat on Ignition (`"no outside temp"` / `"SHVU frame not present"`) on IONIQ 5, EV6 & 11-bit CAN cars** *(reported & captured on 2021 Hyundai IONIQ 5 `260128` by `@blfarkas` in `#20`)*:

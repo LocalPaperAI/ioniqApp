@@ -414,5 +414,6 @@ var strings = {
     "Ignition auto-heat": "Autovärme vid start",
     "Driver Only": "Endast förare",
     "Solo": "Solo",
-    "Solo climate active (last: %1)": "Klimat endast förare aktivt (senast: %1)"
+    "Solo climate active (last: %1)": "Klimat endast förare aktivt (senast: %1)",
+    "All Seats": "Alla säten"
 };
