@@ -345,4 +345,32 @@ case "$ST_SPL" in
 esac
 rm -f "$BASE/mock_cp_ultra_ready" "$BASE/mock_cp_split"
 
+# 11. Non-mock (IONIQAPP_MOCK=0) cmd_status & CarPlay cache regression test (#20 / #29: set -u RUNDIR crash)
+mkdir -p "$TMP/om_iap2" "$TMP/iap2_run"
+printf 'ELF_FAKE_cpaac.split_MARKER\n' > "$TMP/om_iap2/libcpaac.so"
+printf 'bplist00\n' > "$TMP/om_iap2/vspi.bplist"
+python3 - "$TMP/wt.itz" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"hdr" + b"/node/APP_SETTING_CONNECTIVITY_APPLE_CARPLAY_SS" + (b"\x00" * 85) + b"1" + b"\x00")
+PY
+
+LIVE_ST=$(IONIQAPP_MOCK=0 IONIQAPP_OM_IAP2_DIR="$TMP/om_iap2" IONIQAPP_WT_ITZ="$TMP/wt.itz" IONIQAPP_IAP2_RUN="$TMP/iap2_run" \
+    IQ_ACTION=status /bin/sh "$BASE/bin/ioniqapp-ctl.sh") || fail "IONIQAPP_MOCK=0 cmd_status failed"
+printf '%s\n' "$LIVE_ST" | python3 -m json.tool >/dev/null || fail "IONIQAPP_MOCK=0 cmd_status emitted invalid JSON: $LIVE_ST"
+case "$LIVE_ST" in
+    *'"ok":true,"mock":false'*'"ultra_ready":true,"split_screen":true'*) ;;
+    *) fail "unexpected IONIQAPP_MOCK=0 cmd_status JSON: $LIVE_ST" ;;
+esac
+[ -r "$RUNDIR/cp_ultra_ready.cache" ] || fail "missing $RUNDIR/cp_ultra_ready.cache after IONIQAPP_MOCK=0 status"
+[ -r "$RUNDIR/cp_wt_split.cache" ] || fail "missing $RUNDIR/cp_wt_split.cache after IONIQAPP_MOCK=0 status"
+
+printf 'ELF_OLD_WITHOUT_MARKER\n' > "$TMP/om_iap2/libcpaac.so"
+rm -f "$RUNDIR/cp_ultra_ready.cache"
+LIVE_OLD=$(IONIQAPP_MOCK=0 IONIQAPP_OM_IAP2_DIR="$TMP/om_iap2" IONIQAPP_WT_ITZ="$TMP/wt.itz" IONIQAPP_IAP2_RUN="$TMP/iap2_run" \
+    IQ_ACTION=carplay_ultra_style IQ_EXTRA=ultra /bin/sh "$BASE/bin/ioniqapp-ctl.sh") || fail "IONIQAPP_MOCK=0 carplay_ultra_style failed"
+case "$LIVE_OLD" in
+    *'"ok":false'*'"error":"outdated_addiocable"'*) ;;
+    *) fail "expected non-mock outdated_addiocable refusal, got: $LIVE_OLD" ;;
+esac
+
 echo "rclimate + autoproj: ok"

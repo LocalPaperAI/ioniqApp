@@ -4,6 +4,22 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.25] — 2026-12-26 — Fix `IONIQ Control` Showing "Service Offline" / All Switches Appearing Off When `addioCable` Is Installed (`#20`, `#29`)
+
+- **Fixes `IONIQ Control` displaying *"Service offline"* and showing all toggles in their default OFF state on `v2.8.22`–`v2.8.24` (`#20`, `#29`, reported with screenshots and logs by `@blfarkas` and `@laserranger3000`):**
+  - **What happened:** On head units where `addioCable` (Wireless CarPlay / Android Auto) is installed alongside **IONIQ Tools** (`v2.8.22`–`v2.8.24`, bundled in `addioCable v1.2.49`–`v1.2.50`), all saved background features (Auto-Open CarPlay / Android Auto, Auto-Heated & Ventilated Seats, Remote Climate, Fast Boot, Star Button, Speed-Limit Assist, EV Split-Screen Dashboard) continued running normally in the background, and changing settings still saved on disk — **but** the live status check (`GET /api/status`) aborted before returning the current settings to the screen. As a result, **IONIQ Control** showed *"Service offline"*, displayed every toggle as OFF, and did not visually update switches when tapped.
+  - **How it is fixed:** The status controller now uses the initialized `/run/ioniqapp` cache directory properly when caching CarPlay Ultra readiness and Hyundai Split-Screen state, restoring instant live status updates and switch feedback in **IONIQ Control** without losing any of your existing saved settings.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniqapp-ctl.sh`, `tests/rclimate.sh`:
+  - `ioniqapp-ctl.sh` runs under `set -u` and defines `RUN_IQ=${IONIQAPP_RUNDIR:-/run/ioniqapp}` (line 19). `check_carplay_ultra_ready_into()` and `check_carplay_split_screen_into()` (introduced in `v2.8.22` for `addioCable#74` pre-flight checks) referenced `$RUNDIR/cp_ultra_ready.cache` and `$RUNDIR/cp_wt_split.cache` instead of `$RUN_IQ`, which went uncaught in mock-only tests (`IONIQAPP_MOCK=1` returned early before touching `$RUNDIR`) and caused `/bin/sh` to abort `cmd_status` with `RUNDIR: unbound variable` (`rc=1` -> `HTTP 500 {"ok":false,"error":"ctl_failed","rc":1}`) whenever `/rw_data/om/iap2/libcpaac.so` + `vspi.bplist` or `/Data/mnt-wt/shared/public/wt.itz` existed on a real unit.
+  - Replaces `$RUNDIR` with `$RUN_IQ` in `check_carplay_ultra_ready_into()` and `check_carplay_split_screen_into()`, defines `RUNDIR="$RUN_IQ"` at initialization so both variable names remain valid under `set -u`, makes `IAP2_RUN`, `OM_IAP2_DIR`, and `WT_ITZ_PATH` overridable for automated host/CI testing, and adds a full non-mock (`IONIQAPP_MOCK=0`) `cmd_status` + `carplay_ultra_style` JSON validation regression test in `tests/rclimate.sh`.
+</details>
+
+---
+
 ## [v2.8.24] — 2026-12-26 — Keep Split-Screen EV Dashboard Selected & Fix Fast Boot on `/navi2` OTA Navigation Partitions (`#26`, `#27`)
 
 - **Keeps the Split-Screen EV Dashboard selected instead of unexpectedly jumping back to Map / Media / another widget (`#26`, reported with logs by `@MMMZZZZ`):**

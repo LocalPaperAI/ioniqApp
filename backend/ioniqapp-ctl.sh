@@ -21,6 +21,7 @@ if [ ! -d "$RUN_IQ" ]; then
     mkdir -p "$RUN_IQ" 2>/dev/null || RUN_IQ=/tmp
 fi
 [ -w "$RUN_IQ" ] || RUN_IQ=/tmp
+RUNDIR="$RUN_IQ"
 SAVED_FILE="$BASE/wifi_saved.tsv"
 SETTINGS_FILE="$BASE/settings.conf"
 . "${0%/*}/ioniq-lang.sh"
@@ -28,7 +29,9 @@ SETTINGS_FILE="$BASE/settings.conf"
 LOG_FILE="/tmp/ioniqapp.log"
 LOCK_DIR="/tmp/ioniqapp-wifi.lock"
 WPA_CTRL="/tmp/wpa_ctrl"
-IAP2_RUN="/run/iap2bt"
+IAP2_RUN=${IONIQAPP_IAP2_RUN:-/run/iap2bt}
+OM_IAP2_DIR=${IONIQAPP_OM_IAP2_DIR:-/rw_data/om/iap2}
+WT_ITZ_PATH=${IONIQAPP_WT_ITZ:-/Data/mnt-wt/shared/public/wt.itz}
 SSH_PORT=2222
 LAN_DIR=/rw_data/lan
 SINON_HOME=/tmp/sinon-home
@@ -1450,12 +1453,12 @@ check_carplay_ultra_ready_into() {
         case "$_mur" in 0|false|no|off) eval "$1=false" ;; *) eval "$1=true" ;; esac
         return 0
     fi
-    _cso="/rw_data/om/iap2/libcpaac.so"
-    if [ ! -s "$_cso" ] || { [ ! -s /rw_data/om/iap2/vspi.bplist ] && [ ! -x /rw_data/om/iap2/iap2vs ]; }; then
+    _cso="$OM_IAP2_DIR/libcpaac.so"
+    if [ ! -s "$_cso" ] || { [ ! -s "$OM_IAP2_DIR/vspi.bplist" ] && [ ! -x "$OM_IAP2_DIR/iap2vs" ]; }; then
         eval "$1=false"
         return 0
     fi
-    _urc="$RUNDIR/cp_ultra_ready.cache"
+    _urc="$RUN_IQ/cp_ultra_ready.cache"
     if [ ! -r "$_urc" ] || [ "$_cso" -nt "$_urc" ]; then
         if grep -a -q 'cpaac\.split' "$_cso" 2>/dev/null; then
             printf '1\n' > "$_urc" 2>/dev/null || true
@@ -1480,11 +1483,11 @@ check_carplay_split_screen_into() {
         case "$_msp" in 1|true|yes|on) eval "$1=true" ;; *) eval "$1=false" ;; esac
         return 0
     fi
-    if [ -f "$IAP2_RUN/cpaac.ultra.split_force" ] || [ -f /rw_data/om/iap2/ultra_split_force ]; then
+    if [ -f "$IAP2_RUN/cpaac.ultra.split_force" ] || [ -f "$OM_IAP2_DIR/ultra_split_force" ]; then
         eval "$1=false"
         return 0
     fi
-    for _spf in "$IAP2_RUN/cpaac.split" /rw_data/om/iap2/vs_split; do
+    for _spf in "$IAP2_RUN/cpaac.split" "$OM_IAP2_DIR/vs_split"; do
         [ -r "$_spf" ] || continue
         read_token "$_spf" _spv
         case "$_spv" in
@@ -1492,9 +1495,9 @@ check_carplay_split_screen_into() {
             0|false|no|off) eval "$1=false"; return 0 ;;
         esac
     done
-    _wt="/Data/mnt-wt/shared/public/wt.itz"
+    _wt="$WT_ITZ_PATH"
     if [ -r "$_wt" ]; then
-        _wtc="$RUNDIR/cp_wt_split.cache"
+        _wtc="$RUN_IQ/cp_wt_split.cache"
         if [ ! -r "$_wtc" ] || [ "$_wt" -nt "$_wtc" ]; then
             _wtv=$(LC_ALL=C tr '\000' '.' < "$_wt" 2>/dev/null | LC_ALL=C awk 'BEGIN{RS="/node/APP_SETTING_CONNECTIVITY_APPLE_CARPLAY_SS"} NR==2{c=substr($0,86,1); if(c=="0"||c=="1") print c; exit}' 2>/dev/null || echo "")
             printf '%s\n' "${_wtv:-0}" > "$_wtc" 2>/dev/null || true
