@@ -130,3 +130,6 @@ rclimate_saved=Bluelink remote climate settings saved.
 rclimate_invalid=Invalid Bluelink remote climate setting.
 cp_style_ultra_outdated=Please update addioCable to v1.2.48+ first before enabling CarPlay Ultra.
 cp_style_ultra_split=CarPlay Ultra enabled. Note: Hyundai Use Split Screen is ON, so CarPlay will adapt to the 1280x720 Apps layout until Use Split Screen is unchecked. First time: Forget This Car on iPhone and re-pair Bluetooth once.
+wifi_no_radio=No Wi-Fi hardware or USB Wi-Fi adapter detected on this head unit.
+wifi_ap_busy=Wi-Fi is currently in use by the CarPlay / Android Auto hotspot. Tap Stop AP first to scan networks.
+wifi_op_busy=A Wi-Fi operation is already in progress. Please wait...

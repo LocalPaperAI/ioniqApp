@@ -226,6 +226,7 @@ Rectangle {
     FontLoader { id: monoFont; source: "file:///usr/share/fonts/ttf/LiberationMono-Regular.ttf" }
 
     property bool wifiHasRadio: true
+    property bool wifiHasHw: true
     property string wifiIface: "wlan0"
     property string wifiMode: "disconnected"
     property bool wifiConnected: false
@@ -640,6 +641,7 @@ Rectangle {
             }
             if (d.wifi) {
                 wifiHasRadio = (d.wifi.has_radio !== false);
+                wifiHasHw = (d.wifi.has_hw !== false);
                 wifiIface = d.wifi.iface || "wlan0";
                 wifiMode = d.wifi.mode || "disconnected";
                 wifiConnected = !!d.wifi.connected;
@@ -5620,7 +5622,7 @@ Rectangle {
                                     { k: tr("Star (★) button"), v: starModeLabel(starKeyMode) + " / " + starModeLabel(wheelKeyMode), hi: (starKeyMode !== "off" || wheelKeyMode !== "off") },
                                     { k: tr("Speed Limit Info"), v: sliModeLabel(sliMode), hi: sliMode !== "off" },
                                     { k: tr("Status bar icons"), v: statusBarBound ? tr("Bound (tmpfs)") : (statusBarEnabled ? tr("Armed") : tr("Off")), hi: statusBarBound },
-                                    { ev: true, k: tr("Split-screen EV"), v: evPanelBound ? (tr("Bound (tmpfs)") + " · " + evPanelSlotLabel(evPanelSlot)) : (evPanelEnabled ? (tr("Armed") + " · " + evPanelSlotLabel(evPanelSlot)) : "Off"), hi: evPanelBound },
+                                    { ev: true, k: tr("Split-screen EV"), v: evPanelBound ? (tr("Bound (tmpfs)") + " · " + evPanelSlotLabel(evPanelSlot)) : (evPanelEnabled ? (tr("Armed") + " · " + evPanelSlotLabel(evPanelSlot)) : tr("Off")), hi: evPanelBound },
                                     { k: tr("OTA guard"), v: otaEnabled ? (tr("ON (%1)", otaClientState)) : tr("Off"), hi: otaEnabled }
                                 ].filter(function(o) { return evFeatures || !o.ev; })
                                 delegate: Row {
@@ -6169,16 +6171,19 @@ Rectangle {
                     Text {
                         anchors.centerIn: parent
                         visible: scanModel.count === 0 && !scanInProgress && !(scanApBlocked || wifiMode === "ap")
-                        text: tr("No networks found. Tap 'Scan' to search nearby Wi-Fi.")
-                        color: cTextSub
+                        text: wifiHasHw
+                              ? tr("No networks found. Tap 'Scan' to search nearby Wi-Fi.")
+                              : tr("No built-in Wi-Fi hardware detected on this head unit. Connect a supported 5 GHz USB Wi-Fi adapter (with addioCable installed).")
+                        color: wifiHasHw ? cTextSub : cWarn
                         font.family: "HKMC_FONT_R"
                         font.pixelSize: fs(26)
-                        width: parent.width - 16
+                        width: parent.width - 32
                         height: parent.height
+                        wrapMode: Text.WordWrap
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         fontSizeMode: Text.HorizontalFit
-                        minimumPixelSize: 23
+                        minimumPixelSize: 21
                     }
                 }
 

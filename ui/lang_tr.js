@@ -612,5 +612,6 @@ var strings = {
     "On iPhone: Settings → General → CarPlay → select your car → Forget This Car.": "iPhone'da: Ayarlar → Genel → CarPlay → aracınızı seçin → Bu Arabayı Unut.",
     "Delete the Bluetooth pairing on both the car and iPhone, then pair again once.": "Bluetooth eşleşmesini hem araçtan hem iPhone'dan silin, ardından bir kez yeniden eşleştirin.",
     "You can switch back to Classic or Apps anytime in IONIQ Control.": "IONIQ Control üzerinden istediğiniz zaman Klasik veya Uygulamalar moduna geri dönebilirsiniz.",
-    "Enable Ultra": "Ultra'yı Etkinleştir"
+    "Enable Ultra": "Ultra'yı Etkinleştir",
+    "No built-in Wi-Fi hardware detected on this head unit. Connect a supported 5 GHz USB Wi-Fi adapter (with addioCable installed).": "Bu ana ünitede yerleşik Wi-Fi donanımı algılanmadı. Desteklenen bir 5 GHz USB Wi-Fi adaptörü bağlayın (addioCable kurulu olarak)."
 };

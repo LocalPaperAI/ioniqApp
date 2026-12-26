@@ -612,5 +612,6 @@ var strings = {
     "On iPhone: Settings → General → CarPlay → select your car → Forget This Car.": "Sur l'iPhone : Réglages → Général → CarPlay → votre véhicule → Oublier cette voiture.",
     "Delete the Bluetooth pairing on both the car and iPhone, then pair again once.": "Supprimez le jumelage Bluetooth sur la voiture et sur l'iPhone, puis jumelez à nouveau une fois.",
     "You can switch back to Classic or Apps anytime in IONIQ Control.": "Vous pouvez revenir à Classique ou Apps à tout moment dans IONIQ Control.",
-    "Enable Ultra": "Activer Ultra"
+    "Enable Ultra": "Activer Ultra",
+    "No built-in Wi-Fi hardware detected on this head unit. Connect a supported 5 GHz USB Wi-Fi adapter (with addioCable installed).": "Aucun matériel Wi-Fi intégré détecté sur cet écran. Connectez un adaptateur Wi-Fi USB 5 GHz compatible (avec addioCable installé)."
 };

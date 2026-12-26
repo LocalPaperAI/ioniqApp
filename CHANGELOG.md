@@ -4,6 +4,36 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.31] — 2026-12-26 — Short-Drive Boot Guard Resilience, Kia EV6 Wi-Fi Hardware Detection & Smart Vent-Only A/C Hold Escalation (`#37`, `#36`, `#24`)
+
+- **Short drives and quick power cycles never disable IONIQ Tools (`#37`, contributed by `@Adrixop95`):**
+  - If the car shuts off during a brief ignition toggle or quick move before the head unit reaches its 60-second settled mark, **IONIQ Tools** no longer counts that interrupted boot as a crash — so your custom Home tiles, Boot Logo, and auto-start settings stay active even after three short power cuts in a row.
+  - Clearer time-limit labels (`None`, `30 min`, `60 min`, `90 min`) and translated summary labels across all 8 languages.
+- **Instant, clean Wi-Fi status on Kia EV6 & Gen5W units without built-in Wi-Fi (`#36`, reported by `@zako-devops`):**
+  - On head units shipped without an internal Broadcom Wi-Fi chip (such as certain Kia EV6 trims), **IONIQ Control** no longer attempts to load the internal `bcmdhd.ko` driver (`Operation not permitted`) or wait 10 seconds during status checks and scans.
+  - If an `addioCable` 5 GHz USB Wi-Fi adapter is plugged in, its driver is loaded automatically; otherwise the **Wi-Fi** tab immediately displays a localized notice across all 8 languages explaining that no built-in Wi-Fi module is installed and a supported 5 GHz USB Wi-Fi adapter can be used.
+- **Smart Vent-Only Climatization keeps the A/C compressor OFF when parked cabin temperature exceeds `17.5 °C` (`#24`, reported with car logs by `@MMMZZZZ`):**
+  - When a parked car's cabin is warmer than `17.5 °C`, dropping the remote `TMU11` temperature request to `17.5 °C` to shut off PTC heating could cause `DATC` to turn on the A/C compressor (`0x382` `ac: true`). When live `0x382` readback detects `ac: true` after the initial Vent-Only sequence, `ioniq-rclimate.sh` now raises the `TMU11` + `0x04A0` setpoint hold to `26.5 °C` (maximum non-`HI`) before re-pulsing `AUTO OFF`, `A/C OFF`, and `HEAT OFF`, keeping both PTC heating and the A/C compressor off.
+  - Adds post-command `SEATS READBACK` (`0x496`/`0x475`) logging for seat ventilation/heating diagnostics.
+- **Atomic CarPlay Ultra / Apps mode switching (`addioCable#90`):**
+  - Stages `/run/iap2bt/cpaac.vspi` atomically and clears any stale `cpaac.ultra.backoff` flag whenever you change **Climate & Car Page** or **CarPlay Style** in **IONIQ Control**.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/boot_guard.sh`, `tests/boot-guard.sh`, `ui/IoniqControlApp.qml`, `ui/lang_*.js` (`#37`):
+  - Distinguishes clean power-offs/short drives (`unsettled` marker cleared or rotated cleanly once a boot settles) from genuine early crashes (`boot_attempts` counter), updates time-limit labels, and translates `"Off"` on the **Split-screen EV** summary row (`IoniqControlApp.qml:5625`).
+- `backend/ioniqapp-ctl.sh`, `ui/IoniqControlApp.qml`, `backend/lang_*.txt`, `ui/lang_*.js` (`#36`):
+  - Adds `has_internal_brcm_wifi()` (pure-shell check of `/sys/bus/pci/devices/*/vendor` for `0x14e4` and non-empty `/sys/bus/sdio/devices/*`); `ensure_wifi_driver()` delegates to `$OM_IAP2_DIR/usb-wifi/usb-wifi.sh load` when no internal Broadcom chip is present and returns `1` in `0 ms` without invoking `insmod /lib/modules/bcmdhd.ko`.
+  - Exposes `"has_hw":true|false` in `cmd_status` `"wifi"` JSON, localizes `wifi_no_radio`, `wifi_ap_busy`, and `wifi_op_busy` across all 8 locales (`de`, `en`, `es`, `fr`, `it`, `pl`, `sv`, `tr`), and renders a localized warning empty-state in Tab 3 when `!wifiHasHw`.
+- `backend/ioniq-rclimate.sh`, `tests/rclimate.sh` (`#24`):
+  - In `verify_vent_only_hvac_readback()`, when `0x382` reports `"ac_seen":true,"ac":true`, updates `TMU11` hold frames to `d1=25` (`26.5 °C`), transmits `$EXT_HOLD_FRAME` on C-CAN + `0x04A0 d0=25, d6=25` on M-CAN, and re-pulses `0x049F d4=63` (`AUTO OFF`), `0x049F d5=63` (`A/C OFF`), and `0x04A0 d2=247` (`HEAT OFF`). Logs `SEATS READBACK` after `seats_apply_state()`.
+- `backend/ioniqapp-ctl.sh` (`addioCable#90`):
+  - Writes `$IAP2_RUN/cpaac.vspi.tmp` (`chmod 644` + `chsmack -a '*'`) and atomically renames to `$IAP2_RUN/cpaac.vspi`, clearing `$IAP2_RUN/cpaac.ultra.backoff` in `cmd_carplay_ultra()` and `cmd_carplay_ultra_style()`.
+</details>
+
+---
+
 ## [v2.8.30] — 2026-12-26 — Spanish (`Español`) Language Support (`#34`)
 
 - **Spanish (`Español`) language support (`#34`, contributed by `@zako-devops`):**

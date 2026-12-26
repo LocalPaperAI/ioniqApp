@@ -130,3 +130,6 @@ rclimate_saved=Réglages de climatisation à distance Bluelink enregistrés.
 rclimate_invalid=Réglage de climatisation à distance Bluelink non valide.
 cp_style_ultra_outdated=Veuillez d'abord mettre à jour addioCable vers v1.2.48+ avant d'activer CarPlay Ultra.
 cp_style_ultra_split=CarPlay Ultra activé. Remarque : l'écran partagé Hyundai est ACTIVÉ, CarPlay utilisera donc le mode Apps 1280x720 tant que l'écran partagé n'est pas décoché. Première fois : Oublier cette voiture sur l'iPhone et réappairer le Bluetooth.
+wifi_no_radio=Aucun matériel Wi-Fi intégré ni adaptateur Wi-Fi USB détecté sur cet écran.
+wifi_ap_busy=Le Wi-Fi est utilisé par le point d'accès CarPlay / Android Auto. Appuyez d'abord sur Arrêter AP pour rechercher des réseaux.
+wifi_op_busy=Une opération Wi-Fi est déjà en cours. Veuillez patienter...

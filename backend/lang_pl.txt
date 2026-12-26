@@ -130,3 +130,6 @@ rclimate_saved=Zapisano ustawienia zdalnej klimatyzacji Bluelink.
 rclimate_invalid=Nieprawidłowe ustawienie zdalnej klimatyzacji Bluelink.
 cp_style_ultra_outdated=Przed włączeniem CarPlay Ultra zaktualizuj addioCable do v1.2.48+.
 cp_style_ultra_split=CarPlay Ultra włączone. Uwaga: podzielony ekran Hyundai jest WŁ., więc CarPlay użyje układu Aplikacje 1280x720, dopóki go nie wyłączysz. Za pierwszym razem: na iPhonie Zapomnij ten samochód i sparuj Bluetooth raz ponownie.
+wifi_no_radio=Nie wykryto wbudowanego modułu Wi-Fi ani adaptera Wi-Fi USB w tej jednostce.
+wifi_ap_busy=Wi-Fi jest używane przez hotspot CarPlay / Android Auto. Najpierw naciśnij Zatrzymaj AP, aby wyszukać sieci.
+wifi_op_busy=Operacja Wi-Fi już trwa. Proszę czekać...

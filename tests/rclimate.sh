@@ -326,10 +326,12 @@ cat > "$FEED" <<'EOF'
 [Climate]DoorState[0]
 EOF
 IONIQAPP_SIM_TEMP_C=29.0 \
-IONIQAPP_SIM_PROBE_JSON='{"ok":true,"has_temp":true,"temp_c":29.0,"hvac":{"seen":true,"active":true,"driver_only_seen":true,"driver_only":false,"ac_seen":true,"ac":true,"auto_seen":true,"auto":true,"recirc_seen":true,"recirc":false,"blower_seen":true,"blower":1,"target_seen":true,"target_c":26.5}}' \
+IONIQAPP_SIM_PROBE_JSON='{"ok":true,"has_temp":true,"temp_c":29.0,"seats":[1,0,0,0],"hvac":{"seen":true,"active":true,"driver_only_seen":true,"driver_only":false,"ac_seen":true,"ac":true,"auto_seen":true,"auto":true,"recirc_seen":true,"recirc":false,"blower_seen":true,"blower":1,"target_seen":true,"target_c":26.5}}' \
     /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 grep -q 'HVAC READBACK: {' "$BASE/logs/remote-climate.log" || fail "missing live 0x382 HVAC READBACK log"
-grep -q 'HVAC RETRY: DATC 0x382 still reports A/C=ON' "$BASE/logs/remote-climate.log" || fail "did not retry AUTO OFF + A/C OFF when 0x382 reported ac:true on 29 C day"
+grep -q 'HVAC RETRY: DATC 0x382 still reports A/C=ON -> escalating TMU11 hold to 26.5 C (d1=25)' "$BASE/logs/remote-climate.log" || fail "did not escalate TMU11 hold to d1=25 when 0x382 reported ac:true"
+grep -q 'TX \[4 160 8\] 25 255 255 255 255 255 25 255' "$BASE/logs/remote-climate.log" || fail "missing 0x04A0 d0=25,d6=25 escalation pulse on ac:true retry"
+grep -q 'SEATS READBACK' "$BASE/logs/remote-climate.log" || fail "missing SEATS READBACK log when seats array is present in probe JSON"
 
 # 10. Test CarPlay Ultra pre-flight capability & Split-Screen warning checks (addioCable#74)
 printf '0\n' > "$BASE/mock_cp_ultra_ready"

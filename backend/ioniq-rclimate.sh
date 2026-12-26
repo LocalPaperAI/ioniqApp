@@ -682,6 +682,13 @@ seats_apply_state() {
     tx4a2 255 255 255 255 "$byte" 255 255 255 || true
     sleep_seat_pulse
     tx4a2 255 255 255 255 255 255 255 255 || true
+    if _spj=$(read_hvac_probe_json 2>/dev/null) && [ -n "$_spj" ]; then
+        _ss=${_spj#*'"seats":['}
+        if [ "$_ss" != "$_spj" ]; then
+            _ss=${_ss%%']'*}
+            log_rc "SEATS READBACK (after 0x04A2 d4=$byte): [$_ss]"
+        fi
+    fi
 }
 
 seats_neutral() {
@@ -813,7 +820,17 @@ verify_vent_only_hvac_readback() {
     [ -n "$_hv" ] && log_rc "HVAC READBACK: {$_hv}"
     case "$_hv" in
         *'"ac_seen":true,"ac":true'*)
-            log_rc "HVAC RETRY: DATC 0x382 still reports A/C=ON -> re-pulsing AUTO OFF (0x049F d4=63) + A/C OFF (0x049F d5=63) + HEAT OFF (0x04A0 d2=247)"
+            log_rc "HVAC RETRY: DATC 0x382 still reports A/C=ON -> escalating TMU11 hold to 26.5 C (d1=25) and re-pulsing AUTO OFF (0x049F d4=63) + A/C OFF (0x049F d5=63) + HEAT OFF (0x04A0 d2=247)"
+            if [ "$EXT_GEN" = "3" ]; then
+                update_vent_only_tmu11_frames 25
+                # shellcheck disable=SC2086
+                ccan_tx $EXT_HOLD_FRAME
+                sleep_pulse
+            fi
+            tx_mcan11 4 160 25 255 255 255 255 255 25 255 || true
+            sleep_pulse
+            tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
+            sleep_pulse
             tx_mcan11 4 159 255 255 255 255 63 255 255 255 || true
             sleep_pulse
             tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true

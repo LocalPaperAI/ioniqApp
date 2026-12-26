@@ -130,3 +130,6 @@ rclimate_saved=Inställningar för Bluelink fjärrklimat sparade.
 rclimate_invalid=Ogiltig inställning för Bluelink fjärrklimat.
 cp_style_ultra_outdated=Uppdatera addioCable till v1.2.48+ först innan du aktiverar CarPlay Ultra.
 cp_style_ultra_split=CarPlay Ultra aktiverat. Obs: Delad skärm är PÅ, så CarPlay använder 1280x720 Appar-layouten tills Använd delad skärm avmarkeras. Första gången: Glöm denna bil på iPhone och parkoppla Bluetooth igen.
+wifi_no_radio=Ingen inbyggd Wi-Fi-hårdvara eller USB Wi-Fi-adapter upptäcktes på denna huvudenhet.
+wifi_ap_busy=Wi-Fi används av CarPlay / Android Auto-hotspoten. Tryck på Stoppa AP först för att söka efter nätverk.
+wifi_op_busy=En Wi-Fi-åtgärd pågår redan. Vänta...
