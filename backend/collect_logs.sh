@@ -287,6 +287,12 @@ redact_stream() {
                 line = replace_literal(line, sec[i], "<PSK-REDACTED>")
             }
         }
+        # The most common line of iap2bt.log holds only a time, a message id and a size:
+        # with no secret in it (above), it needs none of the filters below.
+        if (line ~ /^[[:space:]]*\[ *[0-9]+\.[0-9]+\] (tunnel )?iAP2 <- 0x[0-9A-F][0-9A-F][0-9A-F][0-9A-F] \([0-9]+ bytes\)$/) {
+            print line
+            next
+        }
         # Fast-path pure spaced-hex CAN / MCU trace lines (ioniq-canlog.sh) so large multi-thousand-line
         # CAN captures export in <0.1 s on Silvermont Atom instead of running 30+ full-text regex passes per line.
         if (line ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\.[0-9]+)?  (RX   0x[0-9A-Fa-f]+ |TX   0x[0-9A-Fa-f]+ |MCU[<>] )[0-9A-Fa-f ]+$/) {
@@ -428,7 +434,8 @@ fi
 STAGE="/tmp/ioniqcollect.$$"
 REPORT_TMP="$USB/.ioniqApp-bugreport.tmp.$$"
 ARCHIVE_TMP="$USB/.ioniqApp-logs.tmp.$$"
-trap 'rm -rf "$STAGE" "$REPORT_TMP" "$ARCHIVE_TMP"' EXIT
+_job_pids=""
+trap 'kill $_job_pids 2>/dev/null; rm -rf "$STAGE" "$REPORT_TMP" "$ARCHIVE_TMP"' EXIT
 # A signal must end the script. Cleaning up without exiting would go on with an empty staging
 # folder, overwrite a good report with a bare header and still write IONIQAPP-LOGS-READY.txt.
 trap 'exit 130' INT
@@ -453,6 +460,30 @@ redact_file() {
         tail -c "$_max" "$_src" 2>/dev/null | sed 1d | redact_stream > "$_dst"
     else
         redact_stream < "$_src" > "$_dst"
+    fi
+}
+
+# The filter is the slow part and uses one core per file. redact_bg <source> <result> [max bytes]
+# runs it in the background and leaves a core to CarPlay; redact_wait must follow before the results are read.
+_cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+case "$_cpus" in ''|*[!0-9]*) _cpus=2 ;; esac
+_jobs_max=$((_cpus - 1)); [ "$_jobs_max" -ge 1 ] || _jobs_max=1; [ "$_jobs_max" -le 3 ] || _jobs_max=3
+_jobs_max=${COLLECT_JOBS:-$_jobs_max}
+_job_n=0
+redact_wait() {
+    [ -z "$_job_pids" ] || wait $_job_pids
+    _job_pids=""; _job_n=0
+}
+redact_bg() {
+    [ -f "$1" ] || return 0
+    [ ! -e "$2" ] || redact_wait    # two sources with one name: the later one wins, as in order
+    : > "$2"
+    redact_file "$@" &
+    _job_pids="$_job_pids $!"; _job_n=$((_job_n + 1))
+    if [ "$_job_n" -ge "$_jobs_max" ]; then    # POSIX sh has no `wait -n`: wait for the oldest
+        set -- $_job_pids
+        wait "$1"; shift
+        _job_pids="$*"; _job_n=$((_job_n - 1))
     fi
 }
 
@@ -640,30 +671,30 @@ redact_file() {
 
 # ---- 2. Copy & redact individual logs into staging logs/ -----------------------------------
 for f in IONIQAPP-INSTALL.log INSTALL.log CONTROL.log SINON.log ERIS.log; do
-    redact_file "$USB/$f" "$STAGE/logs/$f" 204800
+    redact_bg "$USB/$f" "$STAGE/logs/$f" 204800
 done
 
-redact_file "$TMP_SRC/ioniqapp-boot.log" "$STAGE/logs/ioniqapp-boot.log" 204800
-redact_file "$TMP_SRC/ioniqapp.log" "$STAGE/logs/ioniqapp.log" 262144
+redact_bg "$TMP_SRC/ioniqapp-boot.log" "$STAGE/logs/ioniqapp-boot.log" 204800
+redact_bg "$TMP_SRC/ioniqapp.log" "$STAGE/logs/ioniqapp.log" 262144
 
 if [ -d "$RW_IQ/logs" ]; then
     for lf in "$RW_IQ/logs"/*.log "$RW_IQ/logs"/*.txt; do
         [ -f "$lf" ] || continue
-        redact_file "$lf" "$STAGE/logs/$(basename "$lf")" 204800
+        redact_bg "$lf" "$STAGE/logs/$(basename "$lf")" 204800
     done
     _newest_can=$(ls -t "$RW_IQ/logs/can"/*.txt 2>/dev/null | head -n 1 || true)
     if [ -n "$_newest_can" ] && [ -f "$_newest_can" ]; then
-        redact_file "$_newest_can" "$STAGE/logs/latest-can-capture-tail.txt" 65536
+        redact_bg "$_newest_can" "$STAGE/logs/latest-can-capture-tail.txt" 65536
     fi
 fi
 
 # Include coexisting addioCable logs when present (many users run both suites together)
-redact_file "$RW_OM/iap2-bridge-boot.log" "$STAGE/logs/iap2-bridge-boot.log" 131072
-redact_file "$RW_OM/iap2bt.log" "$STAGE/logs/iap2bt.log" 196608
-redact_file "$RUN_OM/cpaac.log" "$STAGE/logs/cpaac-run.log" 131072
-redact_file "$RUN_OM/cpaac-ultra.log" "$STAGE/logs/cpaac-ultra.log" 65536
-redact_file "$RUN_OM/iap2vs.log" "$STAGE/logs/iap2vs.log" 131072
-redact_file "$RUN_OM/hud-shim.log" "$STAGE/logs/hud-shim.log" 131072
+redact_bg "$RW_OM/iap2-bridge-boot.log" "$STAGE/logs/iap2-bridge-boot.log" 131072
+redact_bg "$RW_OM/iap2bt.log" "$STAGE/logs/iap2bt.log" 196608
+redact_bg "$RUN_OM/cpaac.log" "$STAGE/logs/cpaac-run.log" 131072
+redact_bg "$RUN_OM/cpaac-ultra.log" "$STAGE/logs/cpaac-ultra.log" 65536
+redact_bg "$RUN_OM/iap2vs.log" "$STAGE/logs/iap2vs.log" 131072
+redact_bg "$RUN_OM/hud-shim.log" "$STAGE/logs/hud-shim.log" 131072
 
 # ---- 3. Decoded DLT extracts (newest 3 .dlt files) -----------------------------------------
 _dlt_files=""
@@ -685,9 +716,11 @@ if [ -n "$_dlt_files" ]; then
             done
         } > "$_dlt_raw"
         grep -aE 'IONIQAPP|auto-confirm|Confirm_Profile|NotifyConfirmStatus|AppHomeScreen|AppStandbyClock|Statusbar|NotificationManager|AppDMClient|TmsRemoteApp| PRJA | AMGR | AUDI | AUDM | UISH |Qml|qml|dropbear|wlan0|wpa_supplicant|SigNum|segfault|backtrace' \
-            "$_dlt_raw" | tail -n 400 | redact_stream > "$STAGE/logs/dlt-ioniqapp-hmi.txt" || true
+            "$_dlt_raw" | tail -n 400 > "$STAGE/dlt-ioniqapp-hmi.tmp" || true
+        redact_bg "$STAGE/dlt-ioniqapp-hmi.tmp" "$STAGE/logs/dlt-ioniqapp-hmi.txt"
         grep -aiE 'NavigationTxMessage|BatteryCondition|WinterMode|setBatteryCondition|Precond|WRITE Data|0x04ed|0x00c7|0x0227|04 ed 08|00 c7 08|02 27 08' \
-            "$_dlt_raw" | tail -n 250 | redact_stream > "$STAGE/logs/dlt-can-precond.txt" || true
+            "$_dlt_raw" | tail -n 250 > "$STAGE/dlt-can-precond.tmp" || true
+        redact_bg "$STAGE/dlt-can-precond.tmp" "$STAGE/logs/dlt-can-precond.txt"
         rm -f "$_dlt_raw" 2>/dev/null || true
     elif command -v strings >/dev/null 2>&1; then
         _dlt_raw="$STAGE/dlt-strings.tmp"
@@ -698,9 +731,11 @@ if [ -n "$_dlt_files" ]; then
             done
         } > "$_dlt_raw"
         grep -E 'IONIQAPP|auto-confirm|Confirm_Profile|NotifyConfirmStatus|AppHomeScreen|AppStandbyClock|Statusbar|AppDMClient|TmsRemoteApp|Qml|segfault' \
-            "$_dlt_raw" | tail -n 300 | redact_stream > "$STAGE/logs/dlt-ioniqapp-hmi.txt" || true
+            "$_dlt_raw" | tail -n 300 > "$STAGE/dlt-ioniqapp-hmi.tmp" || true
+        redact_bg "$STAGE/dlt-ioniqapp-hmi.tmp" "$STAGE/logs/dlt-ioniqapp-hmi.txt"
         grep -iE 'NavigationTxMessage|BatteryCondition|WinterMode|setBatteryCondition|Precond|WRITE Data|04 ed 08|00 c7 08|02 27 08' \
-            "$_dlt_raw" | tail -n 200 | redact_stream > "$STAGE/logs/dlt-can-precond.txt" || true
+            "$_dlt_raw" | tail -n 200 > "$STAGE/dlt-can-precond.tmp" || true
+        redact_bg "$STAGE/dlt-can-precond.tmp" "$STAGE/logs/dlt-can-precond.txt"
         rm -f "$_dlt_raw" 2>/dev/null || true
     fi
 fi
@@ -719,6 +754,9 @@ fi
     echo "== dmesg (last 300 lines) =="
     dmesg 2>/dev/null | tail -n 300 || echo "dmesg unavailable"
 } | redact_stream > "$STAGE/logs/kernel-and-crashes.txt"
+
+redact_wait
+rm -f "$STAGE"/dlt-*.tmp 2>/dev/null || true
 
 # ---- 5. Assemble single-file ioniqApp-bugreport.txt (capped < 512 KB for GitHub Issues) ----
 if [ ! -s "$STAGE/01-summary.txt" ]; then

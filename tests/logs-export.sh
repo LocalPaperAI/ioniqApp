@@ -52,7 +52,25 @@ cmp -s "$tmp/good.tar.gz" "$tmp/usb/ioniqApp-logs.tar.gz" || fail "stopped run r
 [ ! -e "$tmp/usb/IONIQAPP-LOGS-READY.txt" ] || fail "stopped run said the logs are ready"
 no_temp_files
 
-# 3. The app's export passes a collector failure on instead of reporting success.
+# 3. Files are filtered in the background: the report must hold the same as one after another, and of
+#    two sources with one name (/tmp and the logs folder) the later one wins even when it is done first.
+i=0
+while [ "$i" -lt 3000 ]; do i=$((i + 1)); echo "[ $i.000] iAP2 <- 0x5200 (24 bytes)"; done > "$tmp/ioniqapp.log"
+echo "later copy, mac=280feb123456" > "$tmp/iq/logs/ioniqapp.log"
+mkdir -p "$tmp/om"
+{ cat "$tmp/ioniqapp.log"; echo "[ 1.000] tunnel iAP2 <- 0x5201 (7 bytes)"; echo "[ 1.000] iAP2 <- 0x5200 (24 bytes) psk=MadeUp-Pass42"; } > "$tmp/om/iap2bt.log"
+for jobs in 1 3; do
+    COLLECT_JOBS=$jobs sh "$tmp/collect_logs.sh" "$tmp/usb" > /dev/null 2>&1 || fail "run with $jobs jobs"
+    mkdir -p "$tmp/out$jobs"
+    tar -xzf "$tmp/usb/ioniqApp-logs.tar.gz" -C "$tmp/out$jobs"
+done
+diff -r "$tmp/out1/logs" "$tmp/out3/logs" > /dev/null || fail "background filtering changed the logs"
+[ "$(cat "$tmp/out3/logs/ioniqapp.log")" = "later copy, mac=280febxxxx56" ] || fail "wrong ioniqapp.log kept"
+[ "$(sed '$d' "$tmp/om/iap2bt.log")" = "$(sed '$d' "$tmp/out3/logs/iap2bt.log" | tail -n 3001)" ] || fail "plain iAP2 lines changed"
+grep -q 'psk=<PSK-REDACTED>' "$tmp/out3/logs/iap2bt.log" || fail "no redacted line"
+if grep -rq 'MadeUp-Pass42' "$tmp/out1" "$tmp/out3"; then fail "password in the logs"; fi
+
+# 4. The app's export passes a collector failure on instead of reporting success.
 mkdir -p "$tmp/ctl"
 cp backend/*.sh backend/lang_*.txt "$tmp/ctl/"
 # Only the export function is under test: give it a stick, no CAN helper, and a collector that fails.
