@@ -5,7 +5,15 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+cleanup_tmp() {
+    for _pf in "$TMP"/run/*.pid; do
+        [ -f "$_pf" ] || continue
+        _p=$(cat "$_pf" 2>/dev/null || true)
+        [ -n "$_p" ] && kill "$_p" 2>/dev/null || true
+    done
+    rm -rf "$TMP" 2>/dev/null || { sleep 0.2; rm -rf "$TMP" 2>/dev/null || true; }
+}
+trap cleanup_tmp EXIT
 
 BASE="$TMP/base"
 RUNDIR="$TMP/run"

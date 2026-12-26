@@ -306,6 +306,8 @@ redact_stream() {
         gsub(/passphrase[[:space:]]*:[[:space:]]*"[^"]*"/, "passphrase: \"<PSK-REDACTED>\"", line)
         gsub(/password[[:space:]]*=[[:space:]]*"[^"]*"/, "password=\"<PSK-REDACTED>\"", line)
         gsub(/password[[:space:]]*=[[:space:]]*[^[:space:];,"]+/, "password=<PSK-REDACTED>", line)
+        gsub(/ap_vendor_elements[[:space:]]*=[[:space:]]*"?[0-9A-Fa-f]+"?/, "ap_vendor_elements=<CARPLAY-IE-REDACTED>", line)
+        gsub(/add_ie[[:space:]]+[0-9]+[[:space:]]+00[Aa]040[[:space:]]+[0-9A-Fa-f]+/, "add_ie <CARPLAY-IE-REDACTED>", line)
         line = redact_kv_psk(line)
         gsub(/IQ_PSK=[^[:space:]]+/, "IQ_PSK=<PSK-REDACTED>", line)
         gsub(/ssh-(rsa|ed25519|dss|ecdsa)[[:space:]]+[A-Za-z0-9+\/=]+/, "ssh-key <SSH-KEY-REDACTED>", line)

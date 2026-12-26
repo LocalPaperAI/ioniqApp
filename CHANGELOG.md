@@ -4,6 +4,26 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.28] — 2026-12-26 — Safer USB Bug-Report Exports on Slow USB Sticks & CarPlay Beacon IE Redaction (`#31`)
+
+- **Prevents slow USB sticks from producing an empty `ioniqApp-bugreport.txt` or overwriting a valid report if an export times out (`#31`, contributed by `@Adrixop95`):**
+  - **Atomic USB export & longer timeout:** **Export Logs to USB** now builds and privacy-redacts the entire bug report into an internal temporary file first and moves it into place as `ioniqApp-bugreport.txt` only once the export finishes cleanly — so unplugging early or hitting a timeout on a slow USB drive never leaves behind a 0-byte report or overwrites an existing report on your stick.
+  - **Generous export budget + clearer message:** The UI and daemon timeout for **Export Logs to USB** has been raised from 25 seconds to 75 seconds to comfortably accommodate large multi-thousand-line CAN/DLT logs on slower FAT32/exFAT flash drives, and shows a clear localized timeout message across all 6 languages (`EN`, `IT`, `DE`, `FR`, `SV`, `TR`) if an export ever exceeds that window.
+  - **Accurate USB stick feedback:** Re-inserting an already-installed **IONIQ Tools** USB stick with the `logs` marker now preserves any previous report when a diagnostic collection fails and only displays the *"Diagnostics saved to USB"* popup when a non-empty `ioniqApp-bugreport.txt` was actually written.
+- **Privacy redaction for CarPlay Wi-Fi Beacon Vendor Elements (`addioCable#34`):**
+  - Redacts raw hex `ap_vendor_elements=` / `add_ie` CarPlay beacon configuration lines (`<CARPLAY-IE-REDACTED>`) so embedded Bluetooth/Wi-Fi MAC sub-TLVs are never exposed if an AP configuration snippet appears in a shared bug report.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/collect_logs.sh`, `backend/ioniqapp-ctl.sh`, `backend/ioniqappd.c`, `ui/IoniqControlApp.qml`, `deploy/payload.sh`, `backend/lang_*.txt`, `tests/logs-export.sh`, `tests/redact.sh`:
+  - Stages `collect_logs.sh` output into `$USB/.ioniqApp-bugreport.txt.$$.tmp` (`trap cleanup_report_tmp EXIT INT TERM`), validates `[ -s "$OUT_TMP" ]`, `usb_fsync`s the staged file, atomically `mv -f`s it to `$OUT`, and `usb_fsync`s `$USB`; adds `--popup-only` mode so `ioniqapp-ctl.sh` triggers the HMI toast only after confirming `[ -s "$u/ioniqApp-bugreport.txt" ]`, while `deploy/payload.sh` checks `[ "$rc" -eq 0 ] && [ -s "$USB/ioniqApp-bugreport.txt" ]`.
+  - Raises `ioniqappd.c` child command timeout for `logs_export` (`25 s` -> `75 s`) and `IoniqControlApp.qml` `xhr.timeout` (`30000 ms` -> `80000 ms`), maps `rc == 124` to HTTP `500 {"ok":false,"error":"export_timeout","rc":124}` (`status_logs_timeout` in all 6 locales), and adds `tests/logs-export.sh` to CI (`.github/workflows/release.yml`).
+  - Adds `ap_vendor_elements=` and `add_ie <idx> 00a040 <hex>` redaction rules to `redact_stream()` in `backend/collect_logs.sh` + regression assertion in `tests/redact.sh`.
+</details>
+
+---
+
 ## [v2.8.27] — 2026-12-26 — Reliable Cold-Boot Auto-Open CarPlay / Android Auto Across Initial Session Resets & Split-View Profile Loads (`addioCable#76`)
 
 - **Fixes "Auto-Open CarPlay / Android Auto" occasionally staying on the Home Screen after a cold boot when wireless CarPlay connects in two stages (`addioCable#76`, reported with cold-boot logs by `@laserranger3000`):**
