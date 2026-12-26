@@ -127,3 +127,5 @@ autoproj_on=Öppna CarPlay / Android Auto automatiskt aktiverat (växlar från h
 autoproj_off=Öppna CarPlay / Android Auto automatiskt inaktiverat (stannar på hemskärmen efter start).
 rclimate_saved=Inställningar för Bluelink fjärrklimat sparade.
 rclimate_invalid=Ogiltig inställning för Bluelink fjärrklimat.
+cp_style_ultra_outdated=Uppdatera addioCable till v1.2.48+ först innan du aktiverar CarPlay Ultra.
+cp_style_ultra_split=CarPlay Ultra aktiverat. Obs: Delad skärm är PÅ, så CarPlay använder 1280x720 Appar-layouten tills Använd delad skärm avmarkeras. Första gången: Glöm denna bil på iPhone och parkoppla Bluetooth igen.

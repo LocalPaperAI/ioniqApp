@@ -72,11 +72,12 @@ EOF
 IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 grep -q 'HVAC: Smart Vent-Only triggered on Max Heating' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not trigger on warm Max Heating"
 grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not apply Vent-Only HVAC on warm Max Heating"
-grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 24 0 0 0 3 16 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only start replacement (d1=24 = 26.0 C, defrost=0) at 27.0 C"
-grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 24 0 0 0 0 0 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only hold replacement (d1=24 = 26.0 C, defrost=0) at 27.0 C"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 25 0 0 0 3 16 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only start replacement (d1=25 = 26.5 C non-HI max, defrost=0) at 27.0 C"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 25 0 0 0 0 0 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only hold replacement (d1=25 = 26.5 C non-HI max, defrost=0) at 27.0 C"
 grep -q 'TX \[4 159 8\] 255 255 255 47 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Defrost cancel -> Face+Feet (47)"
-grep -q 'TX \[4 160 8\] 24 255 255 255 255 255 24 255' "$BASE/logs/remote-climate.log" || fail "missing ambient-matched 26.0 C setpoint override (24)"
+grep -q 'TX \[4 160 8\] 25 255 255 255 255 255 25 255' "$BASE/logs/remote-climate.log" || fail "missing non-HI 26.5 C setpoint override (25)"
 grep -q 'TX \[4 161 8\] 255 63 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Rear Defogger OFF (0x04A1 d1=63)"
+grep -q 'TX \[4 159 8\] 255 255 255 255 63 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing explicit AUTO OFF (0x049F d4=63)"
 grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 127 255' "$BASE/logs/remote-climate.log" || fail "missing Steering Wheel Heater cancel press (127)"
 grep -q 'TX \[4 159 8\] 255 95 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing blower step 4 (95)"
 grep -q 'TX \[4 159 8\] 255 255 255 255 255 63 255 255' "$BASE/logs/remote-climate.log" || fail "missing A/C OFF (63)"
@@ -305,5 +306,43 @@ if grep -q 'TX \[4 162 8\]' "$BASE/logs/remote-climate.log"; then
     fail "rclimate transmitted 0x04A2 OFF when autoheat owned both front seats!"
 fi
 rm -f "$RUNDIR/autoheat.ign_seats"
+
+#   (e) Hot summer day (29.0 C > 26.5 C) + live DATC 0x382 readback showing A/C still ON -> triggers bounded AUTO OFF + A/C OFF + HEAT OFF retry!
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 9500 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[1], tempvalue[1a], heating1[4], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 10 1a 00 01 00 03 10 00
+[Climate]DoorState[0]
+EOF
+IONIQAPP_SIM_TEMP_C=29.0 \
+IONIQAPP_SIM_PROBE_JSON='{"ok":true,"has_temp":true,"temp_c":29.0,"hvac":{"seen":true,"active":true,"driver_only_seen":true,"driver_only":false,"ac_seen":true,"ac":true,"auto_seen":true,"auto":true,"recirc_seen":true,"recirc":false,"blower_seen":true,"blower":1,"target_seen":true,"target_c":26.5}}' \
+    /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'HVAC READBACK: {' "$BASE/logs/remote-climate.log" || fail "missing live 0x382 HVAC READBACK log"
+grep -q 'HVAC RETRY: DATC 0x382 still reports A/C=ON' "$BASE/logs/remote-climate.log" || fail "did not retry AUTO OFF + A/C OFF when 0x382 reported ac:true on 29 C day"
+
+# 10. Test CarPlay Ultra pre-flight capability & Split-Screen warning checks (addioCable#74)
+printf '0\n' > "$BASE/mock_cp_ultra_ready"
+U_OLD=$(IQ_ACTION=carplay_ultra_style IQ_EXTRA=ultra /bin/sh "$BASE/bin/ioniqapp-ctl.sh")
+case "$U_OLD" in
+    *'"ok":false'*'"error":"outdated_addiocable"'*'v1.2.48+'*) ;;
+    *) fail "expected outdated_addiocable refusal when ultra_ready=0, got: $U_OLD" ;;
+esac
+
+printf '1\n' > "$BASE/mock_cp_ultra_ready"
+printf '1\n' > "$BASE/mock_cp_split"
+U_SPL=$(IQ_ACTION=carplay_ultra_style IQ_EXTRA=ultra /bin/sh "$BASE/bin/ioniqapp-ctl.sh")
+case "$U_SPL" in
+    *'"ok":true'*'"ultra_style":"ultra"'*'"split_screen":true'*'1280x720'*) ;;
+    *) fail "expected split_screen:true warning response when mock_cp_split=1, got: $U_SPL" ;;
+esac
+ST_SPL=$(IQ_ACTION=status /bin/sh "$BASE/bin/ioniqapp-ctl.sh")
+case "$ST_SPL" in
+    *'"ultra_ready":true,"split_screen":true'*) ;;
+    *) fail "missing ultra_ready:true,split_screen:true in status json: $ST_SPL" ;;
+esac
+rm -f "$BASE/mock_cp_ultra_ready" "$BASE/mock_cp_split"
 
 echo "rclimate + autoproj: ok"

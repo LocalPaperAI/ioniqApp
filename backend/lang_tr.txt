@@ -127,3 +127,5 @@ autoproj_on=CarPlay / Android Auto otomatik açma etkinleştirildi (açılışta
 autoproj_off=CarPlay / Android Auto otomatik açma devre dışı (açılışta ana ekranda kalır).
 rclimate_saved=Bluelink uzaktan klima ayarları kaydedildi.
 rclimate_invalid=Geçersiz Bluelink uzaktan klima ayarı.
+cp_style_ultra_outdated=CarPlay Ultra'yı etkinleştirmeden önce lütfen addioCable'ı v1.2.48+ sürümüne güncelleyin.
+cp_style_ultra_split=CarPlay Ultra etkinleştirildi. Not: Bölünmüş Ekran AÇIK olduğundan, Bölünmüş Ekran kapatılana kadar CarPlay 1280x720 Uygulamalar düzenini kullanır. İlk seferde: iPhone'da Bu Arabayı Unut yapıp Bluetooth'u yeniden eşleştirin.

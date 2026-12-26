@@ -4,6 +4,25 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.22] — 2026-12-26 — Explicit `AUTO OFF + A/C OFF` & Live `0x382` CAN Readback for Hot-Weather Summer Vent-Only (`#24`), plus CarPlay `Ultra` Pre-Flight Checks & Setup Dialog (`addioCable#74`)
+
+- **Explicitly exits `AUTO` mode (`0x049F d4=0x3F`) and verifies live `A/C` status on CAN (`0x382`) during Summer Vent-Only — including `27 – 35+ °C` summer days (`#24`, feedback from `@MMMZZZZ`):**
+  - Clarifies and strengthens how Vent-Only keeps the A/C compressor off on hot days (`> 26 °C`): the C-CAN `0x039B` temperature byte (`17.5 – 26.5 °C`, now raised to the full non-`HI` ceiling `26.5 °C` / `0x19`) is **only** used to clear `LO` / `HI` / `Front Defrost` on C-CAN (since Hyundai's `0x039B` protocol has no `A/C OFF` bit), **not** as the way to keep A/C off.
+  - **Remote Climate** now explicitly sends **`AUTO OFF` (`0x049F d4=0x3F`)** right before manual blower, **`A/C OFF` (`0x049F d5=0x3F`)**, and **`PTC HEAT OFF` (`0x04A0 d2=0xF7`)**, then reads back live `DATC` status (`0x382` `DATC_AcDisp` & `DATC_AutoDisp`, `0x384` blower, `0x380` target) via `ioniq-autoheat probe`, logs the decoded readback to `remote-climate.log`, and automatically retries `AUTO OFF + A/C OFF + HEAT OFF` if `DATC` still reports `A/C = ON`.
+- **Adds CarPlay `Ultra` pre-flight compatibility checks, live Split-Screen detection, and a first-time setup checklist popup (`addioCable#74`, suggested by `@MMMZZZZ`):**
+  - Before enabling **`Ultra`** under **CarPlay Climate Style**, **IONIQ Control** now checks that **`addioCable v1.2.48+`** is installed (preventing users on older versions from hitting `#74` pairing or Split-Screen layout issues) and detects live whether Hyundai's **Use Split Screen** (`1280×720`) is currently turned ON.
+  - Tapping **`Ultra`** opens an OEM-styled **`Enable CarPlay Ultra?`** confirmation dialog showing live full-screen (`1920×720`) vs Split-Screen (`1280×720` `Apps` adaptation) status alongside the 3-step one-time iPhone **Forget This Car** + Bluetooth re-pairing checklist, and displays an amber reminder on the style row whenever `Ultra` is active while Hyundai Split Screen is ON.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-autoheat.c`: Captures `d382[8]` on `0x382` / `0x0E038201` and decodes `DATC_AutoDisp` (`d[5] bits 3:2`), `DATC_AcDisp` (`d[6] bits 1:0`), `intake` (`d[6] bits 3:2`), `DATC_MainBlowerDisp` (`0x384 d[3] bits 3:0`), and `driver_target_c` (`0x380 d[3]`), exposing `ac_seen`, `ac`, `auto_seen`, `auto`, `recirc_seen`, `recirc`, `blower_seen`, `blower`, `target_seen`, and `target_c` inside `cmd_probe()`'s `"hvac"` JSON object. Covered in `--selftest`.
+- `backend/ioniq-rclimate.sh`, `tests/rclimate.sh`: Raises `vent_only_target_d1()`'s upper non-`HI` clamp from `24` (`26.0 °C`) to `25` (`26.5 °C`, `0x19`, highest non-`HI` value below `0x1A` `HI` on EU Type-B `DATC`); adds explicit `0x049F d4=0x3F` (`AUTO OFF`) pulse before blower + `A/C OFF` (`0x049F d5=0x3F`) + `HEAT OFF` (`0x04A0 d2=0xF7`); adds `verify_vent_only_hvac_readback()` to log decoded `0x382`/`0x384`/`0x380` state after `2 s` and execute 1 bounded `AUTO OFF + A/C OFF + HEAT OFF` retry when `"ac_seen":true,"ac":true`.
+- `backend/ioniqapp-ctl.sh`, `ui/IoniqControlApp.qml`, `ui/lang_{de,fr,it,sv,tr}.js`, `backend/lang_{en,de,fr,it,sv,tr}.txt`: Adds zero-fork tmpfs-cached `check_carplay_ultra_ready_into()` (`libcpaac.so` `cpaac.split` symbol/string check) and `check_carplay_split_screen_into()` (`/run/iap2bt/cpaac.split` → `/rw_data/om/iap2/vs_split` → `/Data/mnt-wt/shared/public/wt.itz` `/node/APP_SETTING_CONNECTIVITY_APPLE_CARPLAY_SS`), exposes `"ultra_ready"` and `"split_screen"` in `/api/status`, gates `cmd_carplay_ultra_style` (`extra=ultra`) on `ultra_ready`, and adds `ultraModalVisible` in QML across all 6 languages.
+</details>
+
+---
+
 ## [v2.8.21] — 2026-12-26 — Latched C-CAN `0x039B` Replacement for Summer Vent-Only, Ignition Seat-Cooling Handoff Fix, and Extended-Cycle OBC Wakeup Fix (`#24`)
 
 - **Keeps `Smart` / `Always` Summer Vent-Only latched in the HVAC controller instead of reverting to `27 °C (HI) + Front Defrost` (`#24`, tested in-car & root-caused with `@MMMZZZZ`):**

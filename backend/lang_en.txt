@@ -127,3 +127,5 @@ autoproj_on=Auto-open CarPlay / Android Auto enabled (switches automatically fro
 autoproj_off=Auto-open CarPlay / Android Auto disabled (stays on Home screen after boot).
 rclimate_saved=Bluelink remote climate settings saved.
 rclimate_invalid=Invalid Bluelink remote climate setting.
+cp_style_ultra_outdated=Please update addioCable to v1.2.48+ first before enabling CarPlay Ultra.
+cp_style_ultra_split=CarPlay Ultra enabled. Note: Hyundai Use Split Screen is ON, so CarPlay will adapt to the 1280x720 Apps layout until Use Split Screen is unchecked. First time: Forget This Car on iPhone and re-pair Bluetooth once.

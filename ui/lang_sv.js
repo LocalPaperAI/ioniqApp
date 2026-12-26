@@ -602,5 +602,15 @@ var strings = {
     "from battery": "från batteriet",
     "in %1 kW": "regen %1 kW",
     "into battery": "in i batteriet",
-    "peak %1 kW": "topp %1 kW"
+    "peak %1 kW": "topp %1 kW",
+    "Ultra — Split Screen is ON (uses 1280×720 Apps; turn off Split Screen for full Ultra)": "Ultra — Delad skärm är PÅ (använder 1280×720 Appar; stäng av delad skärm för full Ultra)",
+    "Please update addioCable to v1.2.48+ before enabling CarPlay Ultra.": "Uppdatera addioCable till v1.2.48+ innan du aktiverar CarPlay Ultra.",
+    "Enable CarPlay Ultra?": "Aktivera CarPlay Ultra?",
+    "Split Screen is ON: CarPlay will adapt to the 1280×720 Apps layout. For full 1920×720 CarPlay Ultra, uncheck Use Split Screen in Setup → Device Connections → Phone Projection → Apple CarPlay.": "Delad skärm är PÅ: CarPlay anpassas till 1280×720 Appar-layouten. För full 1920×720 CarPlay Ultra, avmarkera Använd delad skärm under Inställningar → Enhetsanslutningar → Telefonprojektion → Apple CarPlay.",
+    "Full-screen CarPlay (1920×720) detected — ready for full widescreen CarPlay Ultra.": "Helskärms-CarPlay (1920×720) identifierades — redo för CarPlay Ultra i full bredbild.",
+    "First-time setup requires a one-time clean Bluetooth re-pairing (iOS 18.4+ with cellular data on):": "Första aktiveringen kräver en engångs ny Bluetooth-parkoppling (iOS 18.4+ med mobildata på):",
+    "On iPhone: Settings → General → CarPlay → select your car → Forget This Car.": "På iPhone: Inställningar → Allmänt → CarPlay → välj din bil → Glöm den här bilen.",
+    "Delete the Bluetooth pairing on both the car and iPhone, then pair again once.": "Ta bort Bluetooth-parkopplingen både i bilen och på iPhone och parkoppla sedan igen en gång.",
+    "You can switch back to Classic or Apps anytime in IONIQ Control.": "Du kan växla tillbaka till Klassisk eller Appar när som helst i IONIQ Control.",
+    "Enable Ultra": "Aktivera Ultra"
 };

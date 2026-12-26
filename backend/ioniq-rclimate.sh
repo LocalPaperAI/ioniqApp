@@ -754,8 +754,12 @@ seats_neutral_vehicle_on() {
     fi
 }
 
-# Ambient-matched GEN3 0x039B target temperature byte d[1] = (target_C - 14.0) * 2,
-# clamped to 7..24 (17.5..26.0 C; 0x06 = 17.0 C LO Max Cool, 0x1A = 27.0 C HI Max Heat) (#24).
+# Neutral GEN3 0x039B target temperature byte d[1] = (target_C - 14.0) * 2, clamped to 7..25
+# (17.5..26.5 C; 0x06 = 17.0 C LO Max Cool, 0x1A = 27.0 C HI Max Heat).
+# Note: 0x039B has no A/C-off or Vent-Only bit in Hyundai's C-CAN protocol, so d[1] ONLY prevents
+# latching LO/HI while airCtrl=1 holds IGN3 closed; actual A/C OFF & HEAT OFF are commanded via
+# M-CAN 0x049F (AUTO OFF d4=0x3F + A/C OFF d5=0x3F) and 0x04A0 (HEAT OFF d2=0xF7) and verified
+# on CAN 0x382 (DATC_AcDisp / DATC_AutoDisp) (#24).
 vent_only_target_d1() {
     if [ "$HAS_TEMP" != "1" ]; then
         echo 12
@@ -763,12 +767,12 @@ vent_only_target_d1() {
     fi
     if [ "$TEMP_X10" -le 175 ]; then
         echo 7
-    elif [ "$TEMP_X10" -ge 260 ]; then
-        echo 24
+    elif [ "$TEMP_X10" -ge 265 ]; then
+        echo 25
     else
         _tv=$(( ((TEMP_X10 * 2 + 5) / 10) - 28 ))
         [ "$_tv" -lt 7 ] && _tv=7
-        [ "$_tv" -gt 24 ] && _tv=24
+        [ "$_tv" -gt 25 ] && _tv=25
         echo "$_tv"
     fi
 }
@@ -784,8 +788,57 @@ update_vent_only_tmu11_frames() {
     EXT_HOLD_FRAME="$EXT_HI $EXT_LO 8 $_vb0 $_vd1 0 0 0 0 0 0"
 }
 
+read_hvac_probe_json() {
+    if [ -n "${IONIQAPP_SIM_PROBE_JSON:-}" ]; then
+        printf '%s\n' "$IONIQAPP_SIM_PROBE_JSON"
+        return 0
+    fi
+    [ "${IONIQAPP_MOCK:-0}" = "1" ] && return 1
+    _ah_sh="$BIN/ioniq-autoheat.sh"
+    if [ ! -x "$_ah_sh" ] && [ -x "${0%/*}/ioniq-autoheat.sh" ]; then
+        _ah_sh="${0%/*}/ioniq-autoheat.sh"
+    fi
+    [ -x "$_ah_sh" ] || return 1
+    /bin/sh "$_ah_sh" probe 2>/dev/null || return 1
+}
+
+# Read back live 0x380/0x382/0x384 DATC state after Vent-Only override; if DATC still reports
+# A/C ON (0x382 DATC_AcDisp == 1), execute 1 bounded retry of AUTO OFF + A/C OFF + HEAT OFF (#24).
+verify_vent_only_hvac_readback() {
+    sleep_s 2
+    _pj=$(read_hvac_probe_json) || return 0
+    [ -n "$_pj" ] || return 0
+    _hv=${_pj#*'"hvac":{'}
+    [ "$_hv" != "$_pj" ] && _hv=${_hv%%'}'*} || _hv=""
+    [ -n "$_hv" ] && log_rc "HVAC READBACK: {$_hv}"
+    case "$_hv" in
+        *'"ac_seen":true,"ac":true'*)
+            log_rc "HVAC RETRY: DATC 0x382 still reports A/C=ON -> re-pulsing AUTO OFF (0x049F d4=63) + A/C OFF (0x049F d5=63) + HEAT OFF (0x04A0 d2=247)"
+            tx_mcan11 4 159 255 255 255 255 63 255 255 255 || true
+            sleep_pulse
+            tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+            sleep_pulse
+            tx_mcan11 4 159 255 255 255 255 255 63 255 255 || true
+            sleep_pulse
+            tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+            sleep_pulse
+            tx_mcan11 4 160 255 255 247 255 255 255 255 255 || true
+            sleep_pulse
+            tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
+            sleep_s 2
+            _pj2=$(read_hvac_probe_json || echo "")
+            _hv2=${_pj2#*'"hvac":{'}
+            if [ "$_hv2" != "$_pj2" ]; then
+                _hv2=${_hv2%%'}'*}
+                log_rc "HVAC READBACK (after retry): {$_hv2}"
+            fi
+            ;;
+    esac
+}
+
 # AppHomeScreen 3DHigh HVAC overrides (verified in AppClimateModel::mmusSetUSMCANMicomRecv3DHigh):
-#   - Manual blower step 1..8: 0x049F d[1] = ((fan + 1) << 4) | 0x0F (leaves AUTO cleanly)
+#   - AUTO OFF:                0x049F d[4] = 0x3F (63)
+#   - Manual blower step 1..8: 0x049F d[1] = ((fan + 1) << 4) | 0x0F
 #   - A/C OFF:                 0x049F d[5] = 0x3F (63)
 #   - HEAT OFF:                0x04A0 d[2] = 0xF7 (247)
 #   - Fresh Air (Recirc OFF):  0x049F d[4] = 0xF3 (243)
@@ -796,12 +849,12 @@ apply_vent_only_hvac() {
     _d1=$(( ((_fan + 1) * 16) + 15 ))
     _vd1=$(vent_only_target_d1)
     _vc_str="$((14 + _vd1 / 2)).$(( (_vd1 % 2) * 5 ))"
-    log_rc "HVAC: applying Vent-Only (target=${_vc_str} C [d1=$_vd1], blower=$_fan, A/C=OFF, HEAT=OFF, intake=Fresh, from_max_heat=$SMART_FROM_MAX_HEAT, cycle=$_cyc)"
+    log_rc "HVAC: applying Vent-Only (AUTO=OFF, A/C=OFF, HEAT=OFF, blower=$_fan, intake=Fresh, tmu11_neutral=${_vc_str} C [d1=$_vd1], from_max_heat=$SMART_FROM_MAX_HEAT, cycle=$_cyc)"
     if [ "$_cyc" = "1" ] && [ "$EXT_GEN" = "3" ]; then
         # Replace TmsRemoteApp's latched C-CAN TMU11 [03 9b] periodic frame in Micom
-        # (e.g. 10 1a 00 01 = 27.0 C HI + Front Defrost) with ambient-matched target & defrost=0 (#24).
+        # (e.g. 10 1a 00 01 = 27.0 C HI + Front Defrost) so LO/HI & Defrost are cleared (#24).
         update_vent_only_tmu11_frames "$_vd1"
-        log_rc "HVAC: replacing C-CAN TMU11 [03 9b] with Vent-Only target ${_vc_str} C (d1=$_vd1, defrost=0)"
+        log_rc "HVAC: replacing C-CAN TMU11 [03 9b] with non-LO/HI neutral ${_vc_str} C (d1=$_vd1, defrost=0)"
         # shellcheck disable=SC2086
         ccan_tx $EXT_START_FRAME
         sleep_s 3
@@ -815,7 +868,7 @@ apply_vent_only_hvac() {
         sleep_pulse
         tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
         sleep_pulse
-        # Align Driver & Passenger M-CAN setpoint with ambient-matched target _vd1
+        # Align Driver & Passenger M-CAN setpoint with non-LO/HI neutral _vd1
         tx_mcan11 4 160 "$_vd1" 255 255 255 255 255 "$_vd1" 255 || true
         sleep_pulse
         tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
@@ -836,17 +889,22 @@ apply_vent_only_hvac() {
             esac
         fi
     fi
-    # 1. Manual blower step (exits AUTO while keeping blower running)
+    # 0. Explicit AUTO OFF (0x049F d4 = 0x3F = 63) so DATC does not re-engage A/C or PTC heat in AUTO
+    tx_mcan11 4 159 255 255 255 255 63 255 255 255 || true
+    sleep_pulse
+    tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+    sleep_pulse
+    # 1. Manual blower step
     tx_mcan11 4 159 255 "$_d1" 255 255 255 255 255 255 || true
     sleep_pulse
     tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
     sleep_pulse
-    # 2. A/C compressor OFF (0x049F d5 = 0x3F)
+    # 2. A/C compressor OFF (0x049F d5 = 0x3F = 63)
     tx_mcan11 4 159 255 255 255 255 255 63 255 255 || true
     sleep_pulse
     tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
     sleep_pulse
-    # 3. PTC Heater OFF (0x04A0 d2 = 0xF7)
+    # 3. PTC Heater OFF (0x04A0 d2 = 0xF7 = 247)
     tx_mcan11 4 160 255 255 247 255 255 255 255 255 || true
     sleep_pulse
     tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
@@ -857,6 +915,7 @@ apply_vent_only_hvac() {
     tx_mcan11 4 159 255 255 255 255 "$_intake_b" 255 255 255 || true
     sleep_pulse
     tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
+    verify_vent_only_hvac_readback
 }
 
 apply_recirc_override() {

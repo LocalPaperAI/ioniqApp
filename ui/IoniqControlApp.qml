@@ -94,6 +94,8 @@ Rectangle {
     property string cpEvPlug: "auto"
     property string cpUltraMode: "off"
     property string cpUltraStyle: "classic"
+    property bool cpUltraReady: true
+    property bool cpSplitScreen: false
     property string cpDockMode: "auto"
     property string cpCornersMode: "rounded"
     property bool sshRunning: false
@@ -264,6 +266,7 @@ Rectangle {
     property string kbFlow: ""
     property string pendingSsid: ""
     property bool rebootModalVisible: false
+    property bool ultraModalVisible: false
 
     ListModel { id: scanModel }
     ListModel { id: savedModel }
@@ -592,6 +595,8 @@ Rectangle {
                 cpEvPlug = d.carplay.ev_plug || "auto";
                 cpUltraMode = d.carplay.ultra_mode || "off";
                 cpUltraStyle = d.carplay.ultra_style || "classic";
+                cpUltraReady = (d.carplay.ultra_ready !== false);
+                cpSplitScreen = !!d.carplay.split_screen;
                 cpDockMode = d.carplay.dock_mode || "auto";
                 cpCornersMode = d.carplay.corners_mode || "rounded";
             }
@@ -2696,11 +2701,13 @@ Rectangle {
                         }
                         Text {
                             text: cpUltraStyle === "ultra"
-                                  ? tr("Ultra — own apps (first: Forget This Car on iPhone, re-pair)")
+                                  ? (cpSplitScreen
+                                     ? tr("Ultra — Split Screen is ON (uses 1280×720 Apps; turn off Split Screen for full Ultra)")
+                                     : tr("Ultra — own apps (first: Forget This Car on iPhone, re-pair)"))
                                   : (cpUltraStyle === "apps"
                                      ? tr("Apps — Climate & Vehicle apps + wallpapers, no sidebar")
                                      : tr("Classic — bottom climate bar, no re-pairing"))
-                            color: cpUltraStyle !== "classic" ? cAccent : cTextSub
+                            color: (cpUltraStyle === "ultra" && cpSplitScreen) ? cWarn : (cpUltraStyle !== "classic" ? cAccent : cTextSub)
                             font.family: "HKMC_FONT_R"
                             font.pixelSize: fs(20)
                             height: 32; verticalAlignment: Text.AlignVCenter
@@ -2746,6 +2753,14 @@ Rectangle {
                                     id: cpStyleMa; anchors.fill: parent
                                     onClicked: {
                                         playBeep();
+                                        if (modelData.val === "ultra" && appRoot.cpUltraStyle !== "ultra") {
+                                            if (!appRoot.cpUltraReady) {
+                                                showToast(tr("Please update addioCable to v1.2.48+ before enabling CarPlay Ultra."), true);
+                                                return;
+                                            }
+                                            appRoot.ultraModalVisible = true;
+                                            return;
+                                        }
                                         runAction(
                                             tr("Updating CarPlay Climate style..."),
                                             "/api/carplay/ultra-style", "extra=" + modelData.val
@@ -7534,6 +7549,118 @@ Rectangle {
                 } else if (kbFlow === "can_marker") {
                     kbVisible = false;
                     sendCanMarker(value);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // OEM-STYLED CARPLAY ULTRA PRE-FLIGHT CHECK & PAIRING CONFIRMATION POPUP
+    // =========================================================================
+    Rectangle {
+        visible: ultraModalVisible
+        anchors.fill: parent
+        color: isDay ? "#88202830" : "#B8000000"
+        z: 255
+
+        MouseArea { anchors.fill: parent; onClicked: {} }
+
+        Rectangle {
+            width: 960; height: ultraModalCol.height + 64; radius: 18
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: 24
+            color: cBg
+            border.color: cDividerStrong
+            border.width: 2
+
+            Column {
+                id: ultraModalCol
+                anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right
+                anchors.margins: 32
+                spacing: 14
+
+                Text {
+                    text: tr("Enable CarPlay Ultra?")
+                    color: cTextStrong
+                    font.family: "HKMC_FONT_B"; font.pixelSize: 32
+                    height: 42; verticalAlignment: Text.AlignVCenter
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: ultraSplitBannerTxt.paintedHeight + 24
+                    radius: 12
+                    color: cpSplitScreen
+                           ? (isDay ? "#FFF4E5" : "#33240B")
+                           : (isDay ? "#E6F7F4" : "#102E2A")
+                    border.color: cpSplitScreen ? cWarn : cTeal
+                    border.width: 1
+
+                    Text {
+                        id: ultraSplitBannerTxt
+                        anchors.left: parent.left; anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.margins: 16
+                        text: cpSplitScreen
+                              ? tr("Split Screen is ON: CarPlay will adapt to the 1280×720 Apps layout. For full 1920×720 CarPlay Ultra, uncheck Use Split Screen in Setup → Device Connections → Phone Projection → Apple CarPlay.")
+                              : tr("Full-screen CarPlay (1920×720) detected — ready for full widescreen CarPlay Ultra.")
+                        color: cpSplitScreen ? cWarn : cTeal
+                        font.family: "HKMC_FONT_B"; font.pixelSize: fs(21)
+                        lineHeightMode: Text.FixedHeight; lineHeight: 30
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    text: tr("First-time setup requires a one-time clean Bluetooth re-pairing (iOS 18.4+ with cellular data on):")
+                    color: cTextStrong
+                    font.family: "HKMC_FONT_B"; font.pixelSize: fs(22)
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    width: parent.width
+                    text: "• " + tr("On iPhone: Settings → General → CarPlay → select your car → Forget This Car.") + "\n" +
+                          "• " + tr("Delete the Bluetooth pairing on both the car and iPhone, then pair again once.") + "\n" +
+                          "• " + tr("You can switch back to Classic or Apps anytime in IONIQ Control.")
+                    color: cText
+                    font.family: "HKMC_FONT_R"; font.pixelSize: fs(21)
+                    lineHeightMode: Text.FixedHeight; lineHeight: 32
+                    wrapMode: Text.WordWrap
+                }
+
+                Row {
+                    width: parent.width
+                    spacing: 18
+
+                    Rectangle {
+                        width: (parent.width - 18) / 2; height: 68; radius: 14
+                        color: ulNoMa.pressed ? cBtnPressed : cBtnBg
+                        border.color: cBtnBorder; border.width: 1
+                        Text { anchors.centerIn: parent; text: tr("Cancel"); color: cText; font.family: "HKMC_FONT_R"; font.pixelSize: 26 }
+                        MouseArea {
+                            id: ulNoMa; anchors.fill: parent
+                            onClicked: { playBeep(); ultraModalVisible = false; }
+                        }
+                    }
+
+                    Rectangle {
+                        width: (parent.width - 18) / 2; height: 68; radius: 14
+                        color: ulYesMa.pressed ? cBtnPressed : cAccent
+                        Text { anchors.centerIn: parent; text: tr("Enable Ultra"); color: "#FFFFFF"; font.family: "HKMC_FONT_B"; font.pixelSize: 26 }
+                        MouseArea {
+                            id: ulYesMa; anchors.fill: parent
+                            onClicked: {
+                                playBeep();
+                                ultraModalVisible = false;
+                                runAction(
+                                    tr("Updating CarPlay Climate style..."),
+                                    "/api/carplay/ultra-style", "extra=ultra"
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

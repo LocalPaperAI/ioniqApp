@@ -127,3 +127,5 @@ autoproj_on=Ouverture auto CarPlay / Android Auto activée (bascule automatiquem
 autoproj_off=Ouverture auto CarPlay / Android Auto désactivée (reste sur l'écran d'accueil au démarrage).
 rclimate_saved=Réglages de climatisation à distance Bluelink enregistrés.
 rclimate_invalid=Réglage de climatisation à distance Bluelink non valide.
+cp_style_ultra_outdated=Veuillez d'abord mettre à jour addioCable vers v1.2.48+ avant d'activer CarPlay Ultra.
+cp_style_ultra_split=CarPlay Ultra activé. Remarque : l'écran partagé Hyundai est ACTIVÉ, CarPlay utilisera donc le mode Apps 1280x720 tant que l'écran partagé n'est pas décoché. Première fois : Oublier cette voiture sur l'iPhone et réappairer le Bluetooth.

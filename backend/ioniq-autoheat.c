@@ -130,6 +130,7 @@ typedef struct {
     int has_380;
     uint8_t d380[8];
     int has_382;
+    uint8_t d382[8];
     int has_383;
     int is_29bit_383;
     uint8_t d383[8];
@@ -141,6 +142,16 @@ typedef struct {
     int hvac_active;
     int driver_only_seen;
     int driver_only_on;
+    int ac_seen;
+    int ac_on;
+    int auto_seen;
+    int auto_on;
+    int recirc_seen;
+    int recirc_on;
+    int blower_seen;
+    int blower_step;
+    int target_seen;
+    double target_c;
 
     uint8_t can_door_open_mask; /* Bitmask (1<<zone) from can0 3M 0x411 door switches */
     uint8_t sbr_seen_mask;      /* Bitmask (1<<zone) when can1 SBR/seatbelt frames are present */
@@ -701,6 +712,16 @@ static void can_snapshot_finalize(CanSnapshot *snap) {
     snap->hvac_active = 0;
     snap->driver_only_seen = 0;
     snap->driver_only_on = 0;
+    snap->ac_seen = 0;
+    snap->ac_on = 0;
+    snap->auto_seen = 0;
+    snap->auto_on = 0;
+    snap->recirc_seen = 0;
+    snap->recirc_on = 0;
+    snap->blower_seen = 0;
+    snap->blower_step = 0;
+    snap->target_seen = 0;
+    snap->target_c = 0.0;
 
     /* On 2D 11-bit platforms (e.g. CN7_PE Elantra), 0x383/0x384 belong to non-HVAC ECUs.
      * Require a 3DHigh anchor (0x380, 0x382, 29-bit 0x0E038301/0x0E038401, or 3DHigh SHVU/wheel
@@ -708,11 +729,51 @@ static void can_snapshot_finalize(CanSnapshot *snap) {
     int allow_383_384 = snap->has_380 || snap->has_382 ||
                         snap->is_29bit_383 || snap->is_29bit_384 ||
                         (!snap->saw_2d && (snap->seat_seen[0] || snap->seat_seen[1] || snap->wheel_seen));
-    if (allow_383_384 && (snap->has_380 || snap->has_383 || snap->has_384)) {
+    if (allow_383_384 && (snap->has_380 || snap->has_382 || snap->has_383 || snap->has_384)) {
         snap->saw_3dhigh = 1;
         uint8_t blower = snap->has_384 ? (uint8_t)(snap->d384[3] & 0x0Fu) : 0u;
         uint8_t run = snap->has_383 ? (uint8_t)(snap->d383[4] & 0x03u) : 0u;
         uint8_t shown = snap->has_380 ? snap->d380[3] : 0u;
+
+        if (snap->has_380) {
+            if (shown == 1u) {
+                snap->target_seen = 1;
+                snap->target_c = 16.0;
+            } else if (shown == 254u) {
+                snap->target_seen = 1;
+                snap->target_c = 28.0;
+            } else if (shown >= 6u && shown <= 26u) {
+                snap->target_seen = 1;
+                snap->target_c = 14.0 + (double)shown * 0.5;
+            }
+        }
+
+        if (snap->has_382) {
+            /* 0x382 / 0x0E038201 (AppVH VH_ThirdHighCanParser):
+             *   d[5] bits 3:2 = DATC_AutoDisp (1 = ON, 0/2 = OFF)
+             *   d[6] bits 1:0 = DATC_AcDisp   (1 = ON, 0/2 = OFF)
+             *   d[6] bits 3:2 = intake        (1 = Recirc, 0/2 = Fresh) */
+            uint8_t auto_bits = (uint8_t)((snap->d382[5] >> 2) & 0x03u);
+            uint8_t ac_bits = (uint8_t)(snap->d382[6] & 0x03u);
+            uint8_t rec_bits = (uint8_t)((snap->d382[6] >> 2) & 0x03u);
+            if (auto_bits <= 2u) {
+                snap->auto_seen = 1;
+                snap->auto_on = (auto_bits == 1u) ? 1 : 0;
+            }
+            if (ac_bits <= 2u) {
+                snap->ac_seen = 1;
+                snap->ac_on = (ac_bits == 1u) ? 1 : 0;
+            }
+            if (rec_bits <= 2u) {
+                snap->recirc_seen = 1;
+                snap->recirc_on = (rec_bits == 1u) ? 1 : 0;
+            }
+        }
+
+        if (snap->has_384 && blower <= 9u) {
+            snap->blower_seen = 1;
+            snap->blower_step = (blower == 0u) ? 0 : (int)(blower > 1u ? (blower - 1u) : 1u);
+        }
 
         if (snap->has_384 && blower > 0u) {
             snap->hvac_seen = 1;
@@ -871,6 +932,7 @@ static void parse_can_frame_bus(uint32_t raw_id, int is_eff, int is_can1, uint8_
         snap->saw_3dhigh = 1;
     } else if ((id == 0x382u || id == 0x0E038201u) && dlc >= 8) {
         snap->has_382 = 1;
+        memcpy(snap->d382, d, 8);
         snap->saw_3dhigh = 1;
     } else if ((id == 0x383u || id == 0x0E038301u) && dlc >= 8) {
         snap->has_383 = 1;
@@ -2335,7 +2397,9 @@ static int cmd_probe(void) {
     printf("{\"ok\":true,\"has_temp\":%s,\"temp_c\":%.1f,\"platform\":\"%s\",\"frames\":%d,"
            "\"has_31c\":%s,\"temp_31c\":%.1f,\"has_226\":%s,\"temp_226\":%.1f,\"clu_cached\":%s,"
            "\"occupancy\":{\"can_doors\":%u,\"sbr_seen\":%u,\"sbr_occ\":%u},"
-           "\"hvac\":{\"seen\":%s,\"active\":%s,\"driver_only_seen\":%s,\"driver_only\":%s},"
+           "\"hvac\":{\"seen\":%s,\"active\":%s,\"driver_only_seen\":%s,\"driver_only\":%s,"
+           "\"ac_seen\":%s,\"ac\":%s,\"auto_seen\":%s,\"auto\":%s,\"recirc_seen\":%s,\"recirc\":%s,"
+           "\"blower_seen\":%s,\"blower\":%d,\"target_seen\":%s,\"target_c\":%.1f},"
            "\"wheel\":{\"seen\":%s,\"on\":%s},\"seats\":[",
            snap.has_temp ? "true" : "false", snap.temp_c, plat, snap.frames_total,
            snap.has_31c ? "true" : "false", snap.temp_31c,
@@ -2344,6 +2408,11 @@ static int cmd_probe(void) {
            (unsigned)snap.can_door_open_mask, (unsigned)snap.sbr_seen_mask, (unsigned)snap.sbr_occ_mask,
            snap.hvac_seen ? "true" : "false", snap.hvac_active ? "true" : "false",
            snap.driver_only_seen ? "true" : "false", snap.driver_only_on ? "true" : "false",
+           snap.ac_seen ? "true" : "false", snap.ac_on ? "true" : "false",
+           snap.auto_seen ? "true" : "false", snap.auto_on ? "true" : "false",
+           snap.recirc_seen ? "true" : "false", snap.recirc_on ? "true" : "false",
+           snap.blower_seen ? "true" : "false", snap.blower_step,
+           snap.target_seen ? "true" : "false", snap.target_c,
            snap.wheel_seen ? "true" : "false", snap.wheel_on ? "true" : "false");
     for (int i = 0; i < NUM_SEATS; i++) {
         printf("%s{\"zone\":\"%s\",\"seen\":%s,\"opt\":%u,\"steps\":%d,\"state\":%u}",
@@ -3059,6 +3128,29 @@ static int run_selftest(void) {
         CHECK(strcmp(isbuf, "pending=0\ndrv=1\npas=0\n") == 0, "autoheat.ign_seats pending=0 drv=1 pas=0");
         clear_ign_seats_state();
         CHECK(access(isp, F_OK) != 0, "autoheat.ign_seats cleared on IGN OFF");
+
+        /* Verify 0x380 / 0x382 / 0x384 DATC A/C, AUTO, Recirc, Blower, and Target readback (#24) */
+        CanSnapshot s_datc;
+        memset(&s_datc, 0, sizeof(s_datc));
+        uint8_t f380[8] = { 0, 0, 0, 12, 0, 12, 0, 1 }; /* 20.0 C */
+        uint8_t f382[8] = { 0, 0, 0, 2, 0, 0x04, 0x01, 0 }; /* AUTO=1 (d5>>2=1), A/C=1 (d6&3=1), Fresh (d6>>2=0) */
+        uint8_t f384[8] = { 0, 0, 0, 5, 0, 0, 0, 0 }; /* raw blower 5 -> panel step 4 */
+        parse_can_frame(0x380u, 0, 8, f380, &s_datc);
+        parse_can_frame(0x382u, 0, 8, f382, &s_datc);
+        parse_can_frame(0x384u, 0, 8, f384, &s_datc);
+        can_snapshot_finalize(&s_datc);
+        CHECK(s_datc.target_seen && fabs(s_datc.target_c - 20.0) < 0.01, "0x380 target_c 20.0 C");
+        CHECK(s_datc.auto_seen && s_datc.auto_on == 1, "0x382 AUTO=1");
+        CHECK(s_datc.ac_seen && s_datc.ac_on == 1, "0x382 AC=1");
+        CHECK(s_datc.recirc_seen && s_datc.recirc_on == 0, "0x382 Fresh Air");
+        CHECK(s_datc.blower_seen && s_datc.blower_step == 4, "0x384 blower step 4");
+        f382[5] = 0x08; /* AUTO=2 (OFF) */
+        f382[6] = 0x06; /* A/C=2 (OFF), Recirc=1 (ON) */
+        parse_can_frame(0x382u, 0, 8, f382, &s_datc);
+        can_snapshot_finalize(&s_datc);
+        CHECK(s_datc.auto_seen && s_datc.auto_on == 0, "0x382 AUTO=0");
+        CHECK(s_datc.ac_seen && s_datc.ac_on == 0, "0x382 AC=0");
+        CHECK(s_datc.recirc_seen && s_datc.recirc_on == 1, "0x382 Recirc=1");
 
         char dp[PATH_MAX];
         snprintf(dp, sizeof(dp), "%s/autoheat.doors", test_rd);

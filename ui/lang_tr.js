@@ -602,5 +602,15 @@ var strings = {
     "from battery": "bataryadan",
     "in %1 kW": "geri %1 kW",
     "into battery": "bataryaya",
-    "peak %1 kW": "maks. %1 kW"
+    "peak %1 kW": "maks. %1 kW",
+    "Ultra — Split Screen is ON (uses 1280×720 Apps; turn off Split Screen for full Ultra)": "Ultra — Bölünmüş Ekran AÇIK (1280×720 Uygulamalar kullanılır; tam Ultra için Bölünmüş Ekranı kapatın)",
+    "Please update addioCable to v1.2.48+ before enabling CarPlay Ultra.": "CarPlay Ultra'yı etkinleştirmeden önce lütfen addioCable'ı v1.2.48+ sürümüne güncelleyin.",
+    "Enable CarPlay Ultra?": "CarPlay Ultra etkinleştirilsin mi?",
+    "Split Screen is ON: CarPlay will adapt to the 1280×720 Apps layout. For full 1920×720 CarPlay Ultra, uncheck Use Split Screen in Setup → Device Connections → Phone Projection → Apple CarPlay.": "Bölünmüş Ekran AÇIK: CarPlay 1280×720 Uygulamalar düzenine uyum sağlar. Tam 1920×720 CarPlay Ultra için Ayarlar → Cihaz Bağlantıları → Telefon Yansıtma → Apple CarPlay altında Bölünmüş Ekran Kullan seçimini kaldırın.",
+    "Full-screen CarPlay (1920×720) detected — ready for full widescreen CarPlay Ultra.": "Tam ekran CarPlay (1920×720) algılandı — tam geniş ekran CarPlay Ultra için hazır.",
+    "First-time setup requires a one-time clean Bluetooth re-pairing (iOS 18.4+ with cellular data on):": "İlk kurulum bir defalık temiz Bluetooth yeniden eşleştirmesi gerektirir (hücresel veri açıkken iOS 18.4+):",
+    "On iPhone: Settings → General → CarPlay → select your car → Forget This Car.": "iPhone'da: Ayarlar → Genel → CarPlay → aracınızı seçin → Bu Arabayı Unut.",
+    "Delete the Bluetooth pairing on both the car and iPhone, then pair again once.": "Bluetooth eşleşmesini hem araçtan hem iPhone'dan silin, ardından bir kez yeniden eşleştirin.",
+    "You can switch back to Classic or Apps anytime in IONIQ Control.": "IONIQ Control üzerinden istediğiniz zaman Klasik veya Uygulamalar moduna geri dönebilirsiniz.",
+    "Enable Ultra": "Ultra'yı Etkinleştir"
 };
