@@ -671,7 +671,7 @@ Rectangle {
         busyLabel = label;
         statusGen += 1;
         var tmo = (path === "/api/wifi/connect") ? 50000
-                : (path === "/api/logs/export") ? 130000
+                : (path === "/api/logs/export") ? 310000
                 : 35000;
         apiRequest("POST", path, body, function(err, d) {
             busy = false;

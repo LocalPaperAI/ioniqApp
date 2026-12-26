@@ -46,6 +46,7 @@ canlog_stopped=CAN-bussloggning stoppad och sammanfattad.
 canlog_not_running=Starta CAN-loggning först för att infoga en markör.
 canlog_marker_saved=Markör sparad: %s
 export_no_usb=Inget skrivbart USB-minne hittades. Sätt i en FAT/exFATformaterad-enhet och försök igen.
+export_failed=Exporten misslyckades. Ingen ny rapport sparades på USB. Kontrollera USB-minnet och försök igen.
 export_report_saved=Sparade sekretessrensad ioniqApp-bugreport.txt (%d KB) och loggarkiv till USB.
 export_files_saved=Exporterade %d rensad(e) fil(er) (%d KB) till USB (%s).
 file_not_found=Filen hittades inte.

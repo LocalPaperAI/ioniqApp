@@ -46,6 +46,7 @@ canlog_stopped=Enregistrement du bus CAN arrêté et résumé.
 canlog_not_running=Démarrez d'abord le logger CAN pour insérer un marqueur.
 canlog_marker_saved=Marqueur enregistré : %s
 export_no_usb=Aucune clé USB inscriptible trouvée. Insérez une clé FAT/exFAT et réessayez.
+export_failed=Échec de l'export. Aucun nouveau rapport n'a été enregistré sur USB. Vérifiez la clé USB et réessayez.
 export_report_saved=ioniqApp-bugreport.txt (%d Ko, données privées masquées) et archive des logs enregistrés sur USB.
 export_files_saved=%d fichier(s) expurgé(s) exporté(s) (%d Ko) sur USB (%s).
 file_not_found=Fichier introuvable.

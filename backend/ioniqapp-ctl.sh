@@ -2428,7 +2428,11 @@ cmd_logs_export() {
             done
         fi
         # Generate full privacy-redacted ioniqApp-bugreport.txt + ioniqApp-logs.tar.gz + IONIQAPP-LOGS-READY.txt
-        COLLECT_NO_POPUP=1 /bin/sh "$_col" "$_usb" >/dev/null 2>&1 || true
+        if ! COLLECT_NO_POPUP=1 /bin/sh "$_col" "$_usb" >/dev/null 2>&1; then
+            log "logs_export: collect_logs.sh failed - no new report on $_usb"
+            printf '{"ok":false,"error":"export_failed","message":"%s"}\n' "$(msg export_failed)"
+            return
+        fi
         sync 2>/dev/null || true
         _kb=$(( ($(wc -c < "$_usb/ioniqApp-bugreport.txt" 2>/dev/null | tr -d ' ' || echo 0) + 1023) / 1024 ))
         log "logs_export: wrote privacy-redacted ioniqApp-bugreport.txt (${_kb} KB) + ioniqApp-logs.tar.gz to $_usb"

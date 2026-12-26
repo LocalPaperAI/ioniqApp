@@ -46,6 +46,7 @@ canlog_stopped=CAN veri yolu kaydı durduruldu ve özetlendi.
 canlog_not_running=İşaret eklemek için önce CAN kaydını başlatın.
 canlog_marker_saved=İşaret kaydedildi: %s
 export_no_usb=Yazılabilir USB bellek bulunamadı. FAT/exFAT bellek takıp tekrar deneyin.
+export_failed=Dışa aktarma başarısız. USB'ye yeni rapor kaydedilmedi. USB belleği kontrol edip tekrar deneyin.
 export_report_saved=Gizliliği korunmuş ioniqApp-bugreport.txt (%d KB) ve günlük arşivi USB'ye kaydedildi.
 export_files_saved=Gizliliği korunmuş %d dosya (%d KB) USB'ye (%s) aktarıldı.
 file_not_found=Dosya bulunamadı.

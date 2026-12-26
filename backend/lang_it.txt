@@ -46,6 +46,7 @@ canlog_stopped=Registrazione bus CAN fermata e riepilogata.
 canlog_not_running=Avvia prima il logger CAN per inserire un marker.
 canlog_marker_saved=Marker salvato: %s
 export_no_usb=Nessuna chiavetta USB scrivibile trovata. Inserisci una USB FAT/exFAT e riprova.
+export_failed=Esportazione non riuscita. Nessun nuovo report salvato su USB. Controlla la chiavetta USB e riprova.
 export_report_saved=Salvato ioniqApp-bugreport.txt (%d KB, dati privati rimossi) e archivio log su USB.
 export_files_saved=Esportati %d file redatti (%d KB) su USB (%s).
 file_not_found=File non trovato.

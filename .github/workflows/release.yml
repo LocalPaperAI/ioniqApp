@@ -36,6 +36,7 @@ jobs:
                 systemd/ioniqapp-boot.sh deploy/payload.sh
           bash -n install.sh uninstall.sh scripts/make-release.sh deploy/make_usb.sh deploy/install_ssh.sh
           sh tests/redact.sh
+          sh tests/logs-export.sh
           sh tests/rclimate.sh
           sh tests/autoproj.sh
           sh tests/fastboot.sh
