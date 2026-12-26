@@ -60,10 +60,10 @@ exit 1
 EOF
 chmod 755 "$TMP/bin/dbus-send" "$TMP/bin/pidof"
 
-PATH="$TMP/bin:$PATH" DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/fake" \
+DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/fake" \
     IONIQAPP_BASE="$TMP/base" IONIQAPP_ACTIVE_NAVI_FILE="$TMP/update/activeNaviPath" \
     IONIQAPP_NAVI_SLOTS="$TMP/navi/Bin/AppNavi $TMP/navi2/Bin/AppNavi" \
-    sh -c '. "'"$TMP/fb_funcs.sh"'"; HELD="'"$TMP/held"'"; : > "$HELD"; release_navi_and_launch'
+    sh -c '. "'"$TMP/fb_funcs.sh"'"; PATH="'"$TMP/bin"':$PATH"; export PATH; HELD="'"$TMP/held"'"; : > "$HELD"; release_navi_and_launch'
 
 grep -qF "com.lge.avn.applauncher.request.launch int32:30 string:AppNavi string:$TMP/navi2/Bin/AppNavi" "$TMP/dbus.calls" || {
     echo "FAIL 4: unexpected dbus calls:" >&2
