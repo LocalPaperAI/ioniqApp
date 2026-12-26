@@ -38,6 +38,7 @@ jobs:
           sh tests/redact.sh
           sh tests/rclimate.sh
           sh tests/autoproj.sh
+          sh tests/fastboot.sh
           make release
           ./build/ioniq-autoheat --selftest
           ./scripts/make-release.sh --zips-dir dist/zips

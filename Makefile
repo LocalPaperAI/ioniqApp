@@ -8,7 +8,7 @@ HOST ?= sinon@192.168.68.150
 BUILD := build
 STAGE := $(BUILD)/release/ioniqapp
 SILVERMONT_FLAGS := -march=silvermont -mcpu=silvermont -mno-avx -mno-avx2 -mno-fma -mno-bmi -mno-bmi2 -mno-lzcnt
-OBJDUMP := $(shell command -v /opt/homebrew/opt/llvm/bin/llvm-objdump || command -v llvm-objdump || command -v objdump || true)
+OBJDUMP := $(shell command -v /opt/homebrew/opt/llvm/bin/llvm-objdump || command -v llvm-objdump || command -v objdump || xcrun -f llvm-objdump 2>/dev/null || true)
 SHA256_CMD := $(shell command -v shasum >/dev/null 2>&1 && echo "shasum -a 256" || echo "sha256sum")
 .PHONY: all daemon termd qmlpatch autoheat check-abi check-i18n icons qml release packages usb usb-collect usb-uninstall update-ssh vm clean
 

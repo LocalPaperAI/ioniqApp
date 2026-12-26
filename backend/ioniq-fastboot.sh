@@ -3,7 +3,8 @@
 # and zero-CPU boot progress feeder (/tmp/om_bootstat) for IONIQ Tools on Gen5W_L.
 #
 # Never remounts / read-write or modifies firmware files on disk:
-#   - Uses temporary RAM bind-mounts over /navi/Bin/AppNavi.sign and /navi/Bin/AppNavi during the
+#   - Supports both Gen5W_L A/B navigation partitions (/navi and /navi2) via /update/activeNaviPath.
+#   - Uses temporary RAM bind-mounts over /navi*/Bin/AppNavi.sign and /navi*/Bin/AppNavi during the
 #     first ~25 s of cold boot so AppLauncher does not block preloadcomplete on the 144 MB AppNavi
 #     signature check + startup (~10-15 s faster Home screen).
 #   - Temporarily boosts AppHomeScreen (-10) and mildly lowers non-audio background apps (+5)
@@ -23,8 +24,8 @@ mkdir -p "$RUNDIR" "$LOGDIR" 2>/dev/null || { RUNDIR=/tmp; LOGDIR=/tmp; }
 FLAG="$BASE/fast_boot"
 ETA_FILE="$BASE/.fc_eta"
 LOG="$LOGDIR/fast-boot.log"
-SIGN=/navi/Bin/AppNavi.sign
-NAVI_BIN=/navi/Bin/AppNavi
+ACTIVE_NAVI_FILE=${IONIQAPP_ACTIVE_NAVI_FILE:-/update/activeNaviPath}
+NAVI_SLOTS=${IONIQAPP_NAVI_SLOTS:-"/navi/Bin/AppNavi /navi2/Bin/AppNavi"}
 EMPTY="$RUNDIR/navlate_empty"
 EMPTYX="$RUNDIR/navlate_emptyx"
 HELD=/run/om_navlate.held
@@ -40,7 +41,7 @@ LOWPRIO=3
 TRANS="ApplicationManager weston AppStandbyClock"
 LATER="AppSetup:60 TmsGuiApp:200 TmsFgApp:212 AppVH:40 TmsVcrmApp:209 BluetoothHMI:121"
 
-up() { read _u _ < /proc/uptime 2>/dev/null && echo "$_u" || echo 0; }
+up() { [ -r /proc/uptime ] && read _u _ < /proc/uptime 2>/dev/null && echo "$_u" || echo 0; }
 upn() { _u=$(up); echo "${_u%.*}"; }
 
 log_fb() {
@@ -50,6 +51,55 @@ log_fb() {
 
 is_bound() {
     grep -qF " $1 " /proc/mounts 2>/dev/null
+}
+
+configured_navi_bin() {
+    _cand=""
+    if [ -r "$ACTIVE_NAVI_FILE" ]; then
+        _raw=$(sed -n '1p' "$ACTIVE_NAVI_FILE" 2>/dev/null | tr -d '\r\n ')
+        case "$_raw" in
+            */AppNavi) _cand="$_raw" ;;
+            /navi/Bin|/navi2/Bin) _cand="$_raw/AppNavi" ;;
+        esac
+    fi
+    printf '%s\n' "$_cand"
+}
+
+active_navi_bin() {
+    _cfg=$(configured_navi_bin)
+    if [ -n "$_cfg" ] && [ -f "$_cfg" ]; then
+        printf '%s\n' "$_cfg"
+        return 0
+    fi
+    if [ -n "$_cfg" ]; then
+        # Configured OTA slot (/navi2/Bin/AppNavi or /navi/Bin/AppNavi) may not be mounted yet at t=2..5 s
+        printf '%s\n' "$_cfg"
+        return 0
+    fi
+    for _nb in $NAVI_SLOTS; do
+        if [ -f "$_nb" ]; then
+            printf '%s\n' "$_nb"
+            return 0
+        fi
+    done
+    set -- $NAVI_SLOTS
+    printf '%s\n' "${1:-/navi/Bin/AppNavi}"
+}
+
+any_navi_bound() {
+    _act=$(active_navi_bin)
+    for _nb in $_act $NAVI_SLOTS; do
+        [ -n "$_nb" ] || continue
+        if is_bound "${_nb}.sign" || is_bound "$_nb"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+active_sign_bound() {
+    _act=$(active_navi_bin)
+    [ -n "$_act" ] && is_bound "${_act}.sign"
 }
 
 navi_pid() {
@@ -105,38 +155,49 @@ restore_all_prios() {
 }
 
 hide_navi() {
-    is_bound "$SIGN" && return 0
-    [ -f "$SIGN" ] || return 1
     : > "$EMPTY" 2>/dev/null || return 1
     chmod 644 "$EMPTY" 2>/dev/null || true
     chsmack -a '_' "$EMPTY" 2>/dev/null || true
-    mount --bind "$EMPTY" "$SIGN" 2>> "$LOG" || return 1
-    if is_bound "$SIGN"; then
+    : > "$EMPTYX" 2>/dev/null || true
+    chmod 755 "$EMPTYX" 2>/dev/null || true
+    chsmack -a '_' "$EMPTYX" 2>/dev/null || true
+
+    _act=$(active_navi_bin)
+    for _nb in $_act $NAVI_SLOTS; do
+        [ -n "$_nb" ] || continue
+        _sg="${_nb}.sign"
+        if ! is_bound "$_sg" && [ -f "$_sg" ]; then
+            mount --bind "$EMPTY" "$_sg" 2>> "$LOG" || true
+        fi
+        if ! is_bound "$_nb" && [ -f "$_nb" ]; then
+            mount --bind "$EMPTYX" "$_nb" 2>> "$LOG" || true
+        fi
+    done
+
+    if active_sign_bound; then
         : > "$HELD" 2>/dev/null || true
         chmod 644 "$HELD" 2>/dev/null || true
         chsmack -a '*' "$HELD" 2>/dev/null || true
-    else
-        return 1
+        return 0
     fi
-    if ! is_bound "$NAVI_BIN" && [ -f "$NAVI_BIN" ]; then
-        : > "$EMPTYX" 2>/dev/null || true
-        chmod 755 "$EMPTYX" 2>/dev/null || true
-        chsmack -a '_' "$EMPTYX" 2>/dev/null || true
-        mount --bind "$EMPTYX" "$NAVI_BIN" 2>> "$LOG" || true
-    fi
-    return 0
+    return 1
 }
 
 unmount_navi_binds() {
-    _n=0
-    while is_bound "$NAVI_BIN" && [ "$_n" -lt 5 ]; do
-        umount "$NAVI_BIN" 2>> "$LOG" || umount -l "$NAVI_BIN" 2>> "$LOG" || break
-        _n=$((_n + 1))
-    done
-    _n=0
-    while is_bound "$SIGN" && [ "$_n" -lt 5 ]; do
-        umount "$SIGN" 2>> "$LOG" || umount -l "$SIGN" 2>> "$LOG" || break
-        _n=$((_n + 1))
+    _act=$(active_navi_bin)
+    for _nb in $_act $NAVI_SLOTS; do
+        [ -n "$_nb" ] || continue
+        _n=0
+        while is_bound "$_nb" && [ "$_n" -lt 5 ]; do
+            umount "$_nb" 2>> "$LOG" || umount -l "$_nb" 2>> "$LOG" || break
+            _n=$((_n + 1))
+        done
+        _sg="${_nb}.sign"
+        _n=0
+        while is_bound "$_sg" && [ "$_n" -lt 5 ]; do
+            umount "$_sg" 2>> "$LOG" || umount -l "$_sg" 2>> "$LOG" || break
+            _n=$((_n + 1))
+        done
     done
     rm -f "$HELD" 2>/dev/null || true
 }
@@ -169,7 +230,7 @@ proj_starting_window() {
 release_navi_and_launch() {
     restore_all_prios
     unmount_navi_binds
-    if is_bound "$NAVI_BIN" || is_bound "$SIGN"; then
+    if any_navi_bound; then
         log_fb "WARN: bind over AppNavi still present after unmount attempt"
         return 1
     fi
@@ -178,7 +239,16 @@ release_navi_and_launch() {
         log_fb "AppNavi already running (pid $_np)"
         return 0
     fi
-    [ -f "$NAVI_BIN" ] || return 0
+    _nbin=$(active_navi_bin)
+    if [ ! -f "$_nbin" ]; then
+        for _cand in $NAVI_SLOTS; do
+            if [ -f "$_cand" ]; then
+                _nbin="$_cand"
+                break
+            fi
+        done
+    fi
+    [ -f "$_nbin" ] || return 0
     _pw=0
     while [ "$_pw" -lt 24 ] && proj_starting_window; do
         [ "$_pw" = "0" ] && log_fb "AppProjection is inside 13s startup/handover window -> deferring AppNavi launch"
@@ -189,7 +259,7 @@ release_navi_and_launch() {
     while [ "$_try" -lt 6 ]; do
         _try=$((_try + 1))
         if session_bus; then
-            _r=$(launcher_call /Request com.lge.avn.applauncher.request.launch int32:30 string:AppNavi string:/navi/Bin/AppNavi)
+            _r=$(launcher_call /Request com.lge.avn.applauncher.request.launch int32:30 string:AppNavi "string:$_nbin")
         else
             _r="no session bus"
         fi
@@ -200,13 +270,13 @@ release_navi_and_launch() {
         done
         _np=$(navi_pid)
         if [ -n "$_np" ]; then
-            log_fb "AppNavi launched in background (pid $_np, try $_try)"
+            log_fb "AppNavi ($_nbin) launched in background (pid $_np, try $_try)"
             return 0
         fi
-        log_fb "AppNavi launch try $_try pending ($_r)"
+        log_fb "AppNavi ($_nbin) launch try $_try pending ($_r)"
         sleep 3
     done
-    log_fb "WARN: AppNavi did not start after 6 tries"
+    log_fb "WARN: AppNavi ($_nbin) did not start after 6 tries"
     return 1
 }
 
@@ -297,20 +367,20 @@ run_late() {
     _mon=""
     trap '[ -n "$_mon" ] && kill "$_mon" 2>/dev/null || true; rm -f "$MON" "$PIDF" 2>/dev/null || true; restore_all_prios; unmount_navi_binds' EXIT TERM INT
 
-    # 1. If /navi was not mounted yet when boot ran, bind-hide as soon as it appears
+    # 1. If active /navi or /navi2 partition was not mounted yet when boot ran, bind-hide as soon as it appears
     _n=0
-    while ! is_bound "$SIGN"; do
+    while ! active_sign_bound; do
         if [ -n "$(navi_pid)" ]; then
             log_fb "AppLauncher started AppNavi before bind - normal boot"
             exit 0
         fi
         if hide_navi; then
-            log_fb "AppNavi signature hidden (/navi appeared)"
+            log_fb "AppNavi signature hidden (active=$(active_navi_bin))"
             break
         fi
         _n=$((_n + 1))
         if [ "$_n" -gt 400 ]; then
-            log_fb "No $SIGN within 20 s - leaving stock boot"
+            log_fb "No $(active_navi_bin).sign within 20 s - leaving stock boot"
             exit 0
         fi
         sleep 0.05 2>/dev/null || sleep 1
@@ -332,7 +402,7 @@ run_late() {
 
         if [ "$_boosted_home" = "0" ]; then
             _hp=$(pidof "$HOME_APP" 2>/dev/null || echo "")
-            if [ -n "$_hp" ] && is_bound "$NAVI_BIN"; then
+            if [ -n "$_hp" ] && any_navi_bound; then
                 for _p in $_hp; do setprio "$_p" 0 "$HOMEPRIO"; done
                 _boosted_home=1
                 log_fb "boosted $HOME_APP (pid $_hp) to $HOMEPRIO"
@@ -428,7 +498,7 @@ case "${1:-state}" in
         ;;
     off)
         rm -f "$FLAG" 2>/dev/null || true
-        if is_bound "$SIGN" || is_bound "$NAVI_BIN" || [ -f "$HELD" ] || [ -f "$PIDF" ]; then
+        if any_navi_bound || [ -f "$HELD" ] || [ -f "$PIDF" ]; then
             /bin/sh "$0" release >/dev/null 2>&1 || true
         fi
         echo "off"
@@ -437,7 +507,7 @@ case "${1:-state}" in
         [ -f "$FLAG" ] && echo "on" || echo "off"
         ;;
     active)
-        if [ -f "$HELD" ] || is_bound "$SIGN"; then
+        if [ -f "$HELD" ] || any_navi_bound; then
             echo "true"
         else
             echo "false"
@@ -452,11 +522,11 @@ case "${1:-state}" in
         pidof AppLauncher >/dev/null 2>&1 && exit 0
         rm -f "$HOMEUP" "$ALT_HOMEUP" 2>/dev/null || true
         tail -n 120 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG" 2>/dev/null || : > "$LOG"
-        log_fb "==== cold boot: Fast Boot (Navigation later + Home priority) active ===="
+        log_fb "==== cold boot: Fast Boot (Navigation later + Home priority, target=$(active_navi_bin)) active ===="
         if hide_navi; then
-            log_fb "bound temporary empty files over AppNavi.sign + AppNavi"
+            log_fb "bound temporary empty files over AppNavi.sign + AppNavi (active=$(active_navi_bin))"
         else
-            log_fb "AppNavi.sign not yet mounted - background watcher will catch /navi mount"
+            log_fb "AppNavi.sign ($(active_navi_bin).sign) not yet mounted - background watcher will catch mount"
         fi
         if command -v setsid >/dev/null 2>&1; then
             setsid /bin/sh "$0" late </dev/null >/dev/null 2>&1 &
@@ -480,7 +550,7 @@ case "${1:-state}" in
             [ -n "$_sp" ] && kill "$_sp" 2>/dev/null || true
             rm -f "$STAT_PIDF" 2>/dev/null || true
         fi
-        if is_bound "$SIGN" || is_bound "$NAVI_BIN" || [ -f "$HELD" ]; then
+        if any_navi_bound || [ -f "$HELD" ]; then
             log_fb "release requested -> restoring priorities & launching AppNavi"
             release_navi_and_launch || true
         else

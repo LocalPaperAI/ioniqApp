@@ -248,7 +248,7 @@ ensure_split_qml_patched() {
     NEED_SPLIT_PATCH=0
     if [ ! -f "$SPLIT_META" ] || [ ! -f "$SPLIT_QML_DIR/QHMI_RingList.qml" ] || \
        [ ! -f "$SPLIT_QML_DIR/QHMI_RingList4G.qml" ] || [ ! -f "$SPLIT_QML_DIR/main_AW.qml" ] || \
-       [ "$SPLITPATCH_VER" != "2" ]; then
+       [ "$SPLITPATCH_VER" != "3" ]; then
         NEED_SPLIT_PATCH=1
     elif ! is_mounted "$DST_RL" && ! is_mounted "$DST_RL4" && ! is_mounted "$DST_MAW" && ! is_mounted "$DST_SAW"; then
         [ "$(sha_of "$DST_RL")" != "$STOCK_RINGLIST_SHA" ] && NEED_SPLIT_PATCH=1

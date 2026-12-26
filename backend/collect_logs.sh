@@ -520,7 +520,10 @@ redact_file() {
         [ -f "$qf" ] && sha_cmd "$qf" || echo "absent: $qf"
     done
     echo "-- Relevant /proc/mounts --"
-    [ -r /proc/mounts ] && grep -E 'AppHomeScreen|AppStandbyClock|Statusbar|AssistantWindow|ElectricityUseWidget|CompassWidget|ClockWidget|PHEVWidget|hyundaiENew|ioniqapp|/rw_data|/run' /proc/mounts 2>/dev/null || true
+    [ -r /proc/mounts ] && grep -E 'AppHomeScreen|AppStandbyClock|Statusbar|AssistantWindow|ElectricityUseWidget|CompassWidget|ClockWidget|PHEVWidget|AppNavi|/navi|hyundaiENew|ioniqapp|/rw_data|/run' /proc/mounts 2>/dev/null || true
+    echo "-- Active Navigation Partition (/update/activeNaviPath) --"
+    [ -f /update/activeNaviPath ] && cat /update/activeNaviPath 2>/dev/null || echo "(absent: default /navi/Bin/AppNavi)"
+    ls -la /navi/Bin/AppNavi* /navi2/Bin/AppNavi* 2>/dev/null || true
     echo ""
 
     echo "== IONIQ Tools Feature Configuration =="

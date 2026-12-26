@@ -1175,11 +1175,146 @@ static char *patch_ringlist(char *src, const char *label) {
         1,
         label
     );
+    src = replace_exact(
+        src,
+        "                    onClicked: {\n"
+        "                        console.debug(\"[3] onClicked\")\n"
+        "                        currentPluginCliched()\n"
+        "                    }\n",
+        "                    onClicked: {\n"
+        "                        console.debug(\"[3] onClicked\")\n"
+        "                        if(load.item && load.item.omPanel) return\n"
+        "                        currentPluginCliched()\n"
+        "                    }\n",
+        1,
+        label
+    );
+    src = replace_exact(
+        src,
+        "                        if(!myList.moving  && (delegateItem.y < 1)&&(delegateItem.y > -1)){\n"
+        "                            currentPluginPosPressed(0, mouseX, mouseY, pluginID, pluginName)\n",
+        "                        if(!myList.moving  && (delegateItem.y < 1)&&(delegateItem.y > -1) && !(load.item && load.item.omPanel)){\n"
+        "                            currentPluginPosPressed(0, mouseX, mouseY, pluginID, pluginName)\n",
+        1,
+        label
+    );
+    src = replace_exact(
+        src,
+        "                        if(!myList.moving){\n"
+        "                            currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+        "                            if((mouseX > 0) && (mouseY > 0)) {\n"
+        "                                AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n"
+        "                            }\n"
+        "                        }\n",
+        "                        if(!myList.moving){\n"
+        "                            if(load.item && load.item.omPanel) {\n"
+        "                                if((mouseX > 0) && (mouseY > 0) && load.item.omTap) load.item.omTap(mouseX, mouseY)\n"
+        "                            } else {\n"
+        "                                currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+        "                                if((mouseX > 0) && (mouseY > 0)) {\n"
+        "                                    AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n"
+        "                                }\n"
+        "                            }\n"
+        "                        }\n",
+        1,
+        label
+    );
+    src = replace_exact(
+        src,
+        "                        if(!myList.moving && AWModel.isPressButton){\n"
+        "                            currentPluginPosChanged(0, mouseX, mouseY)\n"
+        "                        }\n",
+        "                        if(!myList.moving && AWModel.isPressButton && !(load.item && load.item.omPanel)){\n"
+        "                            currentPluginPosChanged(0, mouseX, mouseY)\n"
+        "                        }\n",
+        1,
+        label
+    );
+    src = replace_exact(
+        src,
+        "                            if(!myList.moving){\n"
+        "                                currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+        "                            }\n",
+        "                            if(!myList.moving && !(load.item && load.item.omPanel)){\n"
+        "                                currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+        "                            }\n",
+        1,
+        label
+    );
     return replace_exact(
         src,
-        "AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n",
-        "AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n"
-        "                                if(load.item && load.item.omPanel && load.item.omTap) load.item.omTap(mouseX, mouseY)\n",
+        "                        if(!myList.moving){\n"
+        "                            currentPluginPosChanged(0, 0, 0)\n"
+        "                            currentPluginPosReleased(0, 0, 0, pluginID, pluginName)\n"
+        "                        }\n",
+        "                        if(!myList.moving && !(load.item && load.item.omPanel)){\n"
+        "                            currentPluginPosChanged(0, 0, 0)\n"
+        "                            currentPluginPosReleased(0, 0, 0, pluginID, pluginName)\n"
+        "                        }\n",
+        1,
+        label
+    );
+}
+
+static char *patch_ringlist4g(char *src, const char *label) {
+    src = patch_ringlist(src, label);
+    src = replace_exact(
+        src,
+        "                if(myList.currentIndex != AWModel.awListCurrentIndex && isAnimationStarted){\n"
+        "                    AWModel.awListCurrentIndex = myList.currentIndex\n"
+        "                }\n"
+        "                isAnimationStarted = false\n",
+        "                if(myList.currentIndex != AWModel.awListCurrentIndex && isAnimationStarted){\n"
+        "                    AWModel.awListCurrentIndex = myList.currentIndex\n"
+        "                }\n"
+        "                isAnimationStarted = false\n"
+        "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n",
+        1,
+        label
+    );
+    src = replace_exact(
+        src,
+        "        onModelChanged: {\n"
+        "            if(myList.count <= 1 && interactive){\n"
+        "                interactive = false\n"
+        "            }\n"
+        "\n"
+        "        }\n",
+        "        onModelChanged: {\n"
+        "            if(myList.count <= 1 && interactive){\n"
+        "                interactive = false\n"
+        "            }\n"
+        "            if(AWModel.isListReady && myList.count > 0){\n"
+        "                var _omIdx = (AWModel.awListCurrentIndex >= 0 && AWModel.awListCurrentIndex < myList.count) ? AWModel.awListCurrentIndex : 0\n"
+        "                myList.positionViewAtIndex(_omIdx, PathView.Center)\n"
+        "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+        "            }\n"
+        "        }\n",
+        1,
+        label
+    );
+    return replace_exact(
+        src,
+        "            onJumpDirectToIndex:\n"
+        "            {\n"
+        "                myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
+        "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+        "            }\n",
+        "            onJumpDirectToIndex:\n"
+        "            {\n"
+        "                myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
+        "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+        "            }\n"
+        "\n"
+        "            onCurrentAWListIndexChanged:\n"
+        "            {\n"
+        "                if(!myList.moving && !myList.isAnimationStarted && AWModel.isListReady && myList.count > 0 && AWModel.awListCurrentIndex >= 0 && AWModel.awListCurrentIndex < myList.count){\n"
+        "                    if(myList.currentIndex !== AWModel.awListCurrentIndex){\n"
+        "                        myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
+        "                    }\n"
+        "                    myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+        "                }\n"
+        "            }\n",
         1,
         label
     );
@@ -1238,7 +1373,7 @@ static int run_split_mode(const char *aw_dir, const char *eu_dir, const char *ou
 
     char *rl_patched = patch_ringlist(rl_raw, "QHMI_RingList.qml");
     if (!rl_patched) { free(rl4_raw); free(maw_raw); return 1; }
-    char *rl4_patched = patch_ringlist(rl4_raw, "QHMI_RingList4G.qml");
+    char *rl4_patched = patch_ringlist4g(rl4_raw, "QHMI_RingList4G.qml");
     if (!rl4_patched) { free(rl_patched); free(maw_raw); return 1; }
     char *maw_patched = patch_electricity_main_aw(maw_raw);
     if (!maw_patched) { free(rl_patched); free(rl4_patched); return 1; }
@@ -1262,7 +1397,7 @@ static int run_split_mode(const char *aw_dir, const char *eu_dir, const char *ou
     char meta[1024];
     int mlen = snprintf(
         meta, sizeof(meta),
-        "SPLITPATCH_VER=2\n"
+        "SPLITPATCH_VER=3\n"
         "STOCK_RINGLIST_SHA=%s\n"
         "STOCK_RINGLIST4G_SHA=%s\n"
         "STOCK_MAIN_AW_SHA=%s\n"

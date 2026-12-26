@@ -890,12 +890,163 @@ def patch_ringlist(src, label="QHMI_RingList.qml"):
         1,
         label,
     )
+    src = replace_exact(
+        src,
+        "                    onClicked: {\n"
+        "                        console.debug(\"[3] onClicked\")\n"
+        "                        currentPluginCliched()\n"
+        "                    }\n",
+        (
+            "                    onClicked: {\n"
+            "                        console.debug(\"[3] onClicked\")\n"
+            "                        if(load.item && load.item.omPanel) return\n"
+            "                        currentPluginCliched()\n"
+            "                    }\n"
+        ),
+        1,
+        label,
+    )
+    src = replace_exact(
+        src,
+        "                        if(!myList.moving  && (delegateItem.y < 1)&&(delegateItem.y > -1)){\n"
+        "                            currentPluginPosPressed(0, mouseX, mouseY, pluginID, pluginName)\n",
+        (
+            "                        if(!myList.moving  && (delegateItem.y < 1)&&(delegateItem.y > -1) && !(load.item && load.item.omPanel)){\n"
+            "                            currentPluginPosPressed(0, mouseX, mouseY, pluginID, pluginName)\n"
+        ),
+        1,
+        label,
+    )
+    src = replace_exact(
+        src,
+        "                        if(!myList.moving){\n"
+        "                            currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+        "                            if((mouseX > 0) && (mouseY > 0)) {\n"
+        "                                AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n"
+        "                            }\n"
+        "                        }\n",
+        (
+            "                        if(!myList.moving){\n"
+            "                            if(load.item && load.item.omPanel) {\n"
+            "                                if((mouseX > 0) && (mouseY > 0) && load.item.omTap) load.item.omTap(mouseX, mouseY)\n"
+            "                            } else {\n"
+            "                                currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+            "                                if((mouseX > 0) && (mouseY > 0)) {\n"
+            "                                    AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n"
+            "                                }\n"
+            "                            }\n"
+            "                        }\n"
+        ),
+        1,
+        label,
+    )
+    src = replace_exact(
+        src,
+        "                        if(!myList.moving && AWModel.isPressButton){\n"
+        "                            currentPluginPosChanged(0, mouseX, mouseY)\n"
+        "                        }\n",
+        (
+            "                        if(!myList.moving && AWModel.isPressButton && !(load.item && load.item.omPanel)){\n"
+            "                            currentPluginPosChanged(0, mouseX, mouseY)\n"
+            "                        }\n"
+        ),
+        1,
+        label,
+    )
+    src = replace_exact(
+        src,
+        "                            if(!myList.moving){\n"
+        "                                currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+        "                            }\n",
+        (
+            "                            if(!myList.moving && !(load.item && load.item.omPanel)){\n"
+            "                                currentPluginPosReleased(0, mouseX, mouseY, pluginID, pluginName)\n"
+            "                            }\n"
+        ),
+        1,
+        label,
+    )
     return replace_exact(
         src,
-        "AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n",
+        "                        if(!myList.moving){\n"
+        "                            currentPluginPosChanged(0, 0, 0)\n"
+        "                            currentPluginPosReleased(0, 0, 0, pluginID, pluginName)\n"
+        "                        }\n",
         (
-            "AWQML_Controller.qmlSendEvent(CARD_HMIEVENTS_AW.KEY_EVT_WIDGET_RELEASED)\n"
-            "                                if(load.item && load.item.omPanel && load.item.omTap) load.item.omTap(mouseX, mouseY)\n"
+            "                        if(!myList.moving && !(load.item && load.item.omPanel)){\n"
+            "                            currentPluginPosChanged(0, 0, 0)\n"
+            "                            currentPluginPosReleased(0, 0, 0, pluginID, pluginName)\n"
+            "                        }\n"
+        ),
+        1,
+        label,
+    )
+
+
+def patch_ringlist4g(src, label):
+    src = patch_ringlist(src, label)
+    src = replace_exact(
+        src,
+        "                if(myList.currentIndex != AWModel.awListCurrentIndex && isAnimationStarted){\n"
+        "                    AWModel.awListCurrentIndex = myList.currentIndex\n"
+        "                }\n"
+        "                isAnimationStarted = false\n",
+        (
+            "                if(myList.currentIndex != AWModel.awListCurrentIndex && isAnimationStarted){\n"
+            "                    AWModel.awListCurrentIndex = myList.currentIndex\n"
+            "                }\n"
+            "                isAnimationStarted = false\n"
+            "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+        ),
+        1,
+        label,
+    )
+    src = replace_exact(
+        src,
+        "        onModelChanged: {\n"
+        "            if(myList.count <= 1 && interactive){\n"
+        "                interactive = false\n"
+        "            }\n"
+        "\n"
+        "        }\n",
+        (
+            "        onModelChanged: {\n"
+            "            if(myList.count <= 1 && interactive){\n"
+            "                interactive = false\n"
+            "            }\n"
+            "            if(AWModel.isListReady && myList.count > 0){\n"
+            "                var _omIdx = (AWModel.awListCurrentIndex >= 0 && AWModel.awListCurrentIndex < myList.count) ? AWModel.awListCurrentIndex : 0\n"
+            "                myList.positionViewAtIndex(_omIdx, PathView.Center)\n"
+            "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+            "            }\n"
+            "        }\n"
+        ),
+        1,
+        label,
+    )
+    return replace_exact(
+        src,
+        "            onJumpDirectToIndex:\n"
+        "            {\n"
+        "                myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
+        "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+        "            }\n",
+        (
+            "            onJumpDirectToIndex:\n"
+            "            {\n"
+            "                myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
+            "                myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+            "            }\n"
+            "\n"
+            "            onCurrentAWListIndexChanged:\n"
+            "            {\n"
+            "                if(!myList.moving && !myList.isAnimationStarted && AWModel.isListReady && myList.count > 0 && AWModel.awListCurrentIndex >= 0 && AWModel.awListCurrentIndex < myList.count){\n"
+            "                    if(myList.currentIndex !== AWModel.awListCurrentIndex){\n"
+            "                        myList.positionViewAtIndex(AWModel.awListCurrentIndex, PathView.Center)\n"
+            "                    }\n"
+            "                    myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})\n"
+            "                }\n"
+            "            }\n"
         ),
         1,
         label,
@@ -944,7 +1095,7 @@ def run_split(aw_dir, eu_dir, out_dir):
     with open(f_rl, "r", encoding="utf-8") as f:
         rl_p = patch_ringlist(f.read(), "QHMI_RingList.qml")
     with open(f_rl4, "r", encoding="utf-8") as f:
-        rl4_p = patch_ringlist(f.read(), "QHMI_RingList4G.qml")
+        rl4_p = patch_ringlist4g(f.read(), "QHMI_RingList4G.qml")
     with open(f_maw, "r", encoding="utf-8") as f:
         maw_p = patch_electricity_main_aw(f.read())
     os.makedirs(out_dir, exist_ok=True)
@@ -955,7 +1106,7 @@ def run_split(aw_dir, eu_dir, out_dir):
     with open(os.path.join(out_dir, "main_AW.qml"), "w", encoding="utf-8") as f:
         f.write(maw_p)
     meta = [
-        "SPLITPATCH_VER=2",
+        "SPLITPATCH_VER=3",
         f"STOCK_RINGLIST_SHA={rl_sha}",
         f"STOCK_RINGLIST4G_SHA={rl4_sha}",
         f"STOCK_MAIN_AW_SHA={maw_sha}",

@@ -4,6 +4,30 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.24] — 2026-12-26 — Keep Split-Screen EV Dashboard Selected & Fix Fast Boot on `/navi2` OTA Navigation Partitions (`#26`, `#27`)
+
+- **Keeps the Split-Screen EV Dashboard selected instead of unexpectedly jumping back to Map / Media / another widget (`#26`, reported with logs by `@MMMZZZZ`):**
+  - On 4 GB Gen5W_L head units (`QHMI_RingList4G.qml`), swiping Split-Screen with your finger cleared QtQuick's live index binding on the widget carousel, and every time CarPlay started or stopped audio or Turn-by-Turn navigation (`AssistantWindow` dynamically showing/hiding the Media or Map card via `isListReady`), QtQuick reset the Split-Screen carousel to card `0` instead of staying on your **IONIQ Tools EV Dashboard**.
+  - In addition, when the EV Dashboard was placed on a stock C++ widget slot such as **`EV` (`PHEVWidget`)**, tapping the dashboard's bottom tiles or controls still forwarded ghost touch coordinates to the hidden stock widget underneath (triggering its invisible *"View More"* / *"Nearby Station"* buttons).
+  - Both issues are now fixed (`SPLITPATCH_VER=3`, refreshed automatically on boot): Split-Screen stays locked onto the EV Dashboard across CarPlay audio/navigation changes, screen switches, and reboots, and taps on the EV Dashboard are never forwarded to the replaced stock widget underneath.
+- **Fixes Fast Boot ("Navigation in background") on cars running the `/navi2` OTA navigation partition (`#27`, reported with logs by `@MMMZZZZ`):**
+  - Gen5W_L stores two A/B navigation partitions (`/navi` and `/navi2`) and switches `/update/activeNaviPath` to **`/navi2/Bin/AppNavi`** after an OTA map/firmware update. Previously, Fast Boot only deferred `/navi/Bin/AppNavi*`, so on `/navi2` cars the 144 MB navigation binary still loaded synchronously during cold boot (`~54 s` hardware Hyundai logo before jumping straight to 100% with **Navigation** already lit, while soft reboots showed the progress screen early with **Navigation** dimmed).
+  - `ioniq-fastboot.sh` now reads `/update/activeNaviPath`, defers both `/navi` and `/navi2` cleanly during cold boot, restores the ~15–20 s faster cold-boot transition to the progress/Home screen with **Navigation** dimmed until background launch completes, and launches the active `/navi` or `/navi2` binary afterwards.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-qmlpatch.c`, `patch/patch_qml.py`, `systemd/ioniqapp-boot.sh` (`SPLITPATCH_VER=3`):
+  - `patch_ringlist()` (`QHMI_RingList.qml` and `QHMI_RingList4G.qml`) guards `idMouseArea`'s `onClicked`, `onPressed`, `onReleased`, `onPositionChanged`, `onPressAndHold`, and `onCanceled` handlers whenever `load.item && load.item.omPanel` is true so `currentPluginCliched`, `currentPluginPosPressed`, `currentPluginPosReleased`, `currentPluginPosChanged`, and `KEY_EVT_WIDGET_RELEASED` are never dispatched to the replaced C++ widget (`PHEVWidget::sendEventToWidgets` `y >= 534..624` hit-boxes), forwarding only clean non-moving taps to `load.item.omTap(mouseX, mouseY)`.
+  - `patch_ringlist4g()` (`QHMI_RingList4G.qml`) re-establishes `myList.currentIndex = Qt.binding(function(){return AWModel.awListCurrentIndex})` at the end of interactive flicks (`onMovingChanged`), restores `positionViewAtIndex(_omIdx, PathView.Center)` + `Qt.binding` inside `onModelChanged` when `ListAWPluginData::setValue` toggles `AWModel.isListReady` (`false -> true`, which otherwise resets `QQuickPathView::currentIndex` to `0` even when `newIdx == oldIdx` and `currentAWListIndexChanged` is not emitted), and adds `Connections(AWModel).onCurrentAWListIndexChanged` for programmatic `AssistantWindowModel4G::setAWListCurrentIndex(..., jumpDirect=false)` updates.
+- `backend/ioniq-fastboot.sh`, `tests/fastboot.sh`, `backend/collect_logs.sh`, `.github/workflows/release.yml`:
+  - `active_navi_bin()` resolves the active binary from `/update/activeNaviPath` (supporting `/navi/Bin/AppNavi` and `/navi2/Bin/AppNavi`, keeping the configured OTA target across early boot before `/navi2` mounts, and falling back to whichever slot exists on disk).
+  - `hide_navi()` and `unmount_navi_binds()` bind-hide and unmount all mounted slots in `$NAVI_SLOTS`, holding `/run/om_navlate.held` once `active_sign_bound` succeeds, and `release_navi_and_launch()` passes `string:$_nbin` to `com.lge.avn.applauncher.request.launch`.
+  - Adds `tests/fastboot.sh` to CI and logs `/update/activeNaviPath` + `/navi*/Bin/AppNavi*` in `collect_logs.sh`.
+</details>
+
+---
+
 ## [v2.8.23] — 2026-12-26 — Fix Auto-Open CarPlay / Android Auto on Boot & Ignition Wake (`addioCable#76`)
 
 - **Fixes "Auto-Open CarPlay / Android Auto" staying on the Home Screen after head-unit boot (`addioCable#76`, reported with logs by `@laserranger3000`):**
