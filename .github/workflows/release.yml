@@ -144,7 +144,10 @@ jobs:
 
           *(Zero proprietary Hyundai/LG files are included in these packages; stock QML is verified and patched directly on the head unit via `ioniq-qmlpatch`.)*
           NOTES
-          gh release create "$REL_TAG" dist/zips/*.zip dist/zips/SHA256SUMS.txt \
+          # A tag like v1.2.3-beta1 is a pre-release: "Latest" stays on the last normal version
+          pre=""
+          case "$REL_TAG" in *-*) pre=--prerelease ;; esac
+          gh release create "$REL_TAG" $pre dist/zips/*.zip dist/zips/SHA256SUMS.txt \
             --target "${{ github.sha }}" \
             --title "IONIQ Tools $REL_TAG — Ready-to-Install USB Packages" \
             --notes-file /tmp/release-notes.md
