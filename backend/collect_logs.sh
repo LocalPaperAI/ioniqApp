@@ -424,7 +424,13 @@ if [ "$POPUP_ONLY" = "1" ]; then
 fi
 
 STAGE="/tmp/ioniqcollect.$$"
-trap 'rm -rf "$STAGE"' EXIT INT TERM
+REPORT_TMP="$USB/.ioniqApp-bugreport.tmp.$$"
+ARCHIVE_TMP="$USB/.ioniqApp-logs.tmp.$$"
+trap 'rm -rf "$STAGE" "$REPORT_TMP" "$ARCHIVE_TMP"' EXIT
+# A signal must end the script. Cleaning up without exiting would go on with an empty staging
+# folder, overwrite a good report with a bare header and still write IONIQAPP-LOGS-READY.txt.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir -p "$STAGE/logs" || exit 1
 
 sha_cmd() {
@@ -653,7 +659,7 @@ fi
 redact_file "$RW_OM/iap2-bridge-boot.log" "$STAGE/logs/iap2-bridge-boot.log" 131072
 redact_file "$RW_OM/iap2bt.log" "$STAGE/logs/iap2bt.log" 196608
 redact_file "$RUN_OM/cpaac.log" "$STAGE/logs/cpaac-run.log" 131072
-redact_file "$RUN_OM/cpaac.ultra.log" "$STAGE/logs/cpaac-ultra.log" 65536
+redact_file "$RUN_OM/cpaac-ultra.log" "$STAGE/logs/cpaac-ultra.log" 65536
 redact_file "$RUN_OM/iap2vs.log" "$STAGE/logs/iap2vs.log" 131072
 redact_file "$RUN_OM/hud-shim.log" "$STAGE/logs/hud-shim.log" 131072
 
@@ -713,6 +719,10 @@ fi
 } | redact_stream > "$STAGE/logs/kernel-and-crashes.txt"
 
 # ---- 5. Assemble single-file ioniqApp-bugreport.txt (capped < 512 KB for GitHub Issues) ----
+if [ ! -s "$STAGE/01-summary.txt" ]; then
+    echo "collect: nothing was collected (is /tmp full?) - keeping any earlier report" >&2
+    exit 1
+fi
 append_section() {
     _title=$1; _file=$2; _maxbytes=$3
     [ -s "$_file" ] || return 0
@@ -750,10 +760,16 @@ EOF
     append_section "dlt-ioniqapp-hmi.txt" "$STAGE/logs/dlt-ioniqapp-hmi.txt" 49152
     append_section "dlt-can-precond.txt" "$STAGE/logs/dlt-can-precond.txt" 24576
     append_section "kernel-and-crashes.txt" "$STAGE/logs/kernel-and-crashes.txt" 40960
-} > "$USB/ioniqApp-bugreport.txt"
+} > "$REPORT_TMP"
 
 # ---- 6. Build ioniqApp-logs.tar.gz & fsync large files to USB NAND before READY ------------
-tar -czf "$USB/ioniqApp-logs.tar.gz" -C "$STAGE" . 2>/dev/null || true
+# Both files get their real name only once complete, so an interrupted run never replaces a good report.
+if ! tar -czf "$ARCHIVE_TMP" -C "$STAGE" . 2>/dev/null ||
+   ! mv -f "$REPORT_TMP" "$USB/ioniqApp-bugreport.txt" ||
+   ! mv -f "$ARCHIVE_TMP" "$USB/ioniqApp-logs.tar.gz"; then
+    echo "collect: could not write the report to $USB (stick full or removed?)" >&2
+    exit 1
+fi
 usb_fsync "$USB/ioniqApp-bugreport.txt" "$USB/ioniqApp-logs.tar.gz" "$USB"
 
 # ---- 7. Write IONIQAPP-LOGS-READY.txt LAST after fsync -------------------------------------

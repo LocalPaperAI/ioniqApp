@@ -241,17 +241,22 @@ if [ "$WANT_IQ_COLLECT" = "1" ]; then
         /rw_data/ioniqapp/bin/collect_logs.sh; do
         [ -f "$_c" ] && { COLLECTOR="$_c"; break; }
     done
+    COLLECT_OK=0
     COMBINED_COLLECT=0
     if [ "$GENERIC_COLLECT" = "1" ] && { [ "${IONIQAIO_NO_CHAIN:-0}" = "1" ] || has_carplay_payload; }; then
         COMBINED_COLLECT=1
     fi
     if [ -n "$COLLECTOR" ]; then
         if [ "$COMBINED_COLLECT" = "1" ]; then
-            COLLECT_NO_POPUP=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 || true
+            COLLECT_NO_POPUP=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 && COLLECT_OK=1
         else
-            COLLECT_DEFER_POPUP=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 || true
+            COLLECT_DEFER_POPUP=1 /bin/sh "$COLLECTOR" "$usb_root" >> "$LOG" 2>&1 && COLLECT_OK=1
         fi
-        log "collect: generated privacy-redacted ioniqApp-bugreport.txt + ioniqApp-logs.tar.gz + IONIQAPP-LOGS-READY.txt (combined=$COMBINED_COLLECT)"
+        if [ "$COLLECT_OK" = "1" ]; then
+            log "collect: generated privacy-redacted ioniqApp-bugreport.txt + ioniqApp-logs.tar.gz + IONIQAPP-LOGS-READY.txt (combined=$COMBINED_COLLECT)"
+        else
+            log "collect: FAILED - no new report was written (combined=$COMBINED_COLLECT)"
+        fi
     else
         log "collect: collect_logs.sh not found on stick or unit"
     fi
@@ -271,7 +276,7 @@ if [ "$WANT_IQ_COLLECT" = "1" ]; then
         fi
     fi
     usb_fsync "$usb_root/ioniqApp-bugreport.txt" "$usb_root/ioniqApp-logs.tar.gz" "$usb_root/IONIQAPP-LOGS-READY.txt" "$LOG" "$usb_root/collect-ioniqapp.done" "$usb_root/collect.done" "$usb_root"
-    if [ -n "$COLLECTOR" ] && [ "$COMBINED_COLLECT" != "1" ]; then
+    if [ "$COLLECT_OK" = "1" ] && [ "$COMBINED_COLLECT" != "1" ]; then
         /bin/sh "$COLLECTOR" --popup-only "$usb_root" >/dev/null 2>&1 || true
     fi
     if ! has_marker deploy-ioniqapp && ! has_marker deploy-ioniqapp-reboot && ! has_marker deploy-all; then

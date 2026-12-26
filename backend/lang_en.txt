@@ -46,6 +46,7 @@ canlog_stopped=CAN bus logging stopped and summarized.
 canlog_not_running=Start CAN logging first to drop a marker.
 canlog_marker_saved=Marker saved: %s
 export_no_usb=No writable USB stick found. Insert a FAT/exFAT drive and try again.
+export_failed=Export failed. No new report was saved to USB. Check the USB stick and try again.
 export_report_saved=Saved privacy-redacted ioniqApp-bugreport.txt (%d KB) & logs archive to USB.
 export_files_saved=Exported %d redacted file(s) (%d KB) to USB (%s).
 file_not_found=File not found.

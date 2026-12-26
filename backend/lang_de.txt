@@ -46,6 +46,7 @@ canlog_stopped=CAN-Bus-Aufzeichnung gestoppt und zusammengefasst.
 canlog_not_running=Starten Sie zuerst den CAN-Logger, um eine Markierung zu setzen.
 canlog_marker_saved=Markierung gespeichert: %s
 export_no_usb=Kein beschreibbarer USB-Stick gefunden. FAT/exFAT-Stick einstecken und erneut versuchen.
+export_failed=Export fehlgeschlagen. Es wurde kein neuer Bericht auf USB gespeichert. USB-Stick pruefen und erneut versuchen.
 export_report_saved=ioniqApp-bugreport.txt (%d KB, private Daten geschwaerzt) und Log-Archiv auf USB gespeichert.
 export_files_saved=%d bereinigte Datei(en) (%d KB) auf USB exportiert (%s).
 file_not_found=Datei nicht gefunden.
