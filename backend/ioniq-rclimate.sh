@@ -80,6 +80,12 @@ sleep_pulse() {
     sleep 0.2 2>/dev/null || sleep 1
 }
 
+# Match TmsRemoteApp::RemoteServiceSendSeatHeating's 0.3s MakeThreadTimer pulse width on 0x04A2
+sleep_seat_pulse() {
+    [ "${IONIQAPP_FAST_SIM:-0}" = "1" ] && return 0
+    sleep 0.35 2>/dev/null || sleep 1
+}
+
 log_rc() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$*" >> "$LOG" 2>/dev/null || true
     smack_open "$LOG"
@@ -520,7 +526,9 @@ tmu_obc_wakeup() {
     _gen=${2:-3}
     micom_call /Tmu com.lge.car.micom.tmu SetTMUOBCWakeUp ay 1 "$_on" || true
     if [ "$_gen" = "3" ]; then
-        micom_call /Can com.lge.car.micom.can SetCANFixedMicomRecv ayii 2 4 241 12 "$_on" || true
+        # Verified in micommanager_userspace XML (ayiii: canid, startbit, size, data) &
+        # TmsRemoteApp::EV_MMCanOBCWakeup (MCAN_3GEN_HU_IG3_REQUEST 0x04F1, startbit=12, size=2, data=1/0).
+        micom_call /Can com.lge.car.micom.can SetCANFixedMicomRecv ayiii 2 4 241 12 2 "$_on" || true
     fi
 }
 
@@ -668,19 +676,112 @@ seats_apply_state() {
         *) return 1 ;;
     esac
     tx4a2 255 255 255 255 "$byte" 255 255 255 || true
-    sleep_pulse
+    sleep_seat_pulse
     tx4a2 255 255 255 255 255 255 255 255 || true
     sleep_s 2
     tx4a2 255 255 255 255 "$byte" 255 255 255 || true
-    sleep_pulse
+    sleep_seat_pulse
     tx4a2 255 255 255 255 255 255 255 255 || true
 }
 
 seats_neutral() {
     # Explicit state 2 (0x22 = Front Driver & Passenger Seat OFF) followed by neutral 0xFF release
     tx4a2 255 255 255 255 34 255 255 255 || true
-    sleep_pulse
+    sleep_seat_pulse
     tx4a2 255 255 255 255 255 255 255 255 || true
+}
+
+autoheat_watcher_running() {
+    _apgf="$RUNDIR/autoheat.pgid"
+    [ -f "$_apgf" ] || return 1
+    _ap=$(tr -d '\r\n ' < "$_apgf" 2>/dev/null || echo "")
+    case "$_ap" in ''|*[!0-9]*) return 1 ;; esac
+    [ "${IONIQAPP_MOCK:-0}" = "1" ] && return 0
+    kill -0 "$_ap" 2>/dev/null || return 1
+    return 0
+}
+
+# On Vehicle ON (IGN/ACC/READY), preserve (0xF nibble) any front seat that ioniq-autoheat
+# activated or preserved for the new ignition cycle (#24, reported by @MMMZZZZ).
+seats_neutral_vehicle_on() {
+    _isf="$RUNDIR/autoheat.ign_seats"
+    _ah_drv=0
+    _ah_pas=0
+    if autoheat_watcher_running || [ -f "$_isf" ]; then
+        _iw=0
+        while [ "$_iw" -lt 8 ]; do
+            if [ -f "$_isf" ] && grep -q '^pending=0$' "$_isf" 2>/dev/null; then
+                break
+            fi
+            autoheat_watcher_running || break
+            sleep_s 1
+            _iw=$((_iw + 1))
+        done
+    fi
+    if [ -f "$_isf" ]; then
+        while IFS='=' read -r _ik _iv || [ -n "${_ik:-}" ]; do
+            strip_ws_into "${_ik:-}" _ik
+            strip_ws_into "${_iv:-}" _iv
+            case "$_ik:$_iv" in
+                drv:1) _ah_drv=1 ;;
+                pas:1) _ah_pas=1 ;;
+            esac
+        done < "$_isf"
+    elif [ -f "$RUNDIR/autoheat.last" ]; then
+        _al=$(cat "$RUNDIR/autoheat.last" 2>/dev/null || echo "")
+        case "$_al" in *"Drv L"*|*"Drv:V"*) _ah_drv=1 ;; esac
+        case "$_al" in *"Pas L"*|*"Pas:V"*) _ah_pas=1 ;; esac
+    fi
+
+    if [ "$_ah_drv" = "1" ] && [ "$_ah_pas" = "1" ]; then
+        log_rc "SEATS: vehicle ON -> keeping both front seats set by autoheat (0xFF)"
+        return 0
+    elif [ "$_ah_drv" = "1" ]; then
+        # 0xF2 = 242: driver untouched (0xF), passenger OFF (0x2)
+        log_rc "SEATS: vehicle ON -> passenger OFF, keeping driver seat set by autoheat (0xF2)"
+        tx4a2 255 255 255 255 242 255 255 255 || true
+        sleep_seat_pulse
+        tx4a2 255 255 255 255 255 255 255 255 || true
+    elif [ "$_ah_pas" = "1" ]; then
+        # 0x2F = 47: driver OFF (0x2), passenger untouched (0xF)
+        log_rc "SEATS: vehicle ON -> driver OFF, keeping passenger seat set by autoheat (0x2F)"
+        tx4a2 255 255 255 255 47 255 255 255 || true
+        sleep_seat_pulse
+        tx4a2 255 255 255 255 255 255 255 255 || true
+    else
+        log_rc "SEATS: vehicle ON -> neutral frame"
+        seats_neutral
+    fi
+}
+
+# Ambient-matched GEN3 0x039B target temperature byte d[1] = (target_C - 14.0) * 2,
+# clamped to 7..24 (17.5..26.0 C; 0x06 = 17.0 C LO Max Cool, 0x1A = 27.0 C HI Max Heat) (#24).
+vent_only_target_d1() {
+    if [ "$HAS_TEMP" != "1" ]; then
+        echo 12
+        return 0
+    fi
+    if [ "$TEMP_X10" -le 175 ]; then
+        echo 7
+    elif [ "$TEMP_X10" -ge 260 ]; then
+        echo 24
+    else
+        _tv=$(( ((TEMP_X10 * 2 + 5) / 10) - 28 ))
+        [ "$_tv" -lt 7 ] && _tv=7
+        [ "$_tv" -gt 24 ] && _tv=24
+        echo "$_tv"
+    fi
+}
+
+update_vent_only_tmu11_frames() {
+    _vd1=${1:-12}
+    [ "$EXT_GEN" = "3" ] || return 0
+    _vb0=16
+    if [ "$((EXT_B0 & 64))" -ne 0 ]; then
+        _vb0=80
+    fi
+    EXT_START_FRAME="$EXT_HI $EXT_LO 8 $_vb0 $_vd1 0 0 0 3 16 0"
+    EXT_HOLD_FRAME="$EXT_HI $EXT_LO 8 $_vb0 $_vd1 0 0 0 0 0 0"
 }
 
 # AppHomeScreen 3DHigh HVAC overrides (verified in AppClimateModel::mmusSetUSMCANMicomRecv3DHigh):
@@ -693,15 +794,29 @@ apply_vent_only_hvac() {
     _cyc=${1:-1}
     _fan=$(clamp_fan "$RC_VENT_FAN")
     _d1=$(( ((_fan + 1) * 16) + 15 ))
-    log_rc "HVAC: applying Vent-Only (blower=$_fan, A/C=OFF, HEAT=OFF, intake=Fresh, from_max_heat=$SMART_FROM_MAX_HEAT, cycle=$_cyc)"
+    _vd1=$(vent_only_target_d1)
+    _vc_str="$((14 + _vd1 / 2)).$(( (_vd1 % 2) * 5 ))"
+    log_rc "HVAC: applying Vent-Only (target=${_vc_str} C [d1=$_vd1], blower=$_fan, A/C=OFF, HEAT=OFF, intake=Fresh, from_max_heat=$SMART_FROM_MAX_HEAT, cycle=$_cyc)"
+    if [ "$_cyc" = "1" ] && [ "$EXT_GEN" = "3" ]; then
+        # Replace TmsRemoteApp's latched C-CAN TMU11 [03 9b] periodic frame in Micom
+        # (e.g. 10 1a 00 01 = 27.0 C HI + Front Defrost) with ambient-matched target & defrost=0 (#24).
+        update_vent_only_tmu11_frames "$_vd1"
+        log_rc "HVAC: replacing C-CAN TMU11 [03 9b] with Vent-Only target ${_vc_str} C (d1=$_vd1, defrost=0)"
+        # shellcheck disable=SC2086
+        ccan_tx $EXT_START_FRAME
+        sleep_s 3
+        # shellcheck disable=SC2086
+        ccan_tx $EXT_HOLD_FRAME
+        sleep_pulse
+    fi
     if [ "$SMART_FROM_MAX_HEAT" = "1" ]; then
         # Cancel Front Windshield Defrost -> Face+Feet airflow (0x049F d3 = 0x2F = 47)
         tx_mcan11 4 159 255 255 255 47 255 255 255 255 || true
         sleep_pulse
         tx_mcan11 4 159 255 255 255 255 255 255 255 255 || true
         sleep_pulse
-        # Lower Driver & Passenger target setpoint from HI/27 C (0x1a) to neutral 20.0 C (raw 12)
-        tx_mcan11 4 160 12 255 255 255 255 255 12 255 || true
+        # Align Driver & Passenger M-CAN setpoint with ambient-matched target _vd1
+        tx_mcan11 4 160 "$_vd1" 255 255 255 255 255 "$_vd1" 255 || true
         sleep_pulse
         tx_mcan11 4 160 255 255 255 255 255 255 255 255 || true
         sleep_pulse
@@ -760,7 +875,7 @@ extract_field() {
     printf '%s\n' "$2" | sed -n "s/.*[ ,:]$1\[\([0-9a-fA-F]*\)\].*/\1/p"
 }
 
-P_HI=0; P_LO=0; P_B0=0; P_FRAME=""; P_HOLD_FALLBACK=""
+P_HI=0; P_LO=0; P_B0=0; P_D5=0; P_D6=0; P_FRAME=""; P_HOLD_FALLBACK=""
 parse_tmu11_line() {
     _rest=${1#*'TMU11 ['}
     [ "$_rest" = "$1" ] && return 1
@@ -777,6 +892,7 @@ parse_tmu11_line() {
     P_HI=$((0x$_hi)); P_LO=$((0x$_lo))
     P_B0=$((0x$_b0)); _d1=$((0x$_b1)); _d2=$((0x$_b2)); _d3=$((0x$_b3))
     _d4=$((0x$_b4)); _d5=$((0x$_b5)); _d6=$((0x$_b6)); _d7=$((0x$_b7))
+    P_D5=$_d5; P_D6=$_d6
     P_FRAME="$P_HI $P_LO 8 $P_B0 $_d1 $_d2 $_d3 $_d4 $_d5 $_d6 $_d7"
     P_HOLD_FALLBACK="$P_HI $P_LO 8 $P_B0 $_d1 $_d2 $_d3 $_d4 0 0 $_d7"
     return 0
@@ -807,8 +923,12 @@ EXT_ACTIVE=0
 EXT_GEN=3
 EXT_HI=3
 EXT_LO=155
+EXT_B0=16
 EXT_START_FRAME=""
 EXT_HOLD_FRAME=""
+TMU11_START_SEEN=0
+TMU11_HOLD_SEEN=0
+WANT_DOORSTATE_ACT=0
 IGN3_WAS_ON=0
 DOOR_OPEN=0
 CAR_UNLOCKED=0
@@ -862,6 +982,7 @@ remote_hvac_stop() {
 
 extend_cancel() {
     _why=${1:-abort}
+    _veh_on=${2:-0}
     log_rc "EXTEND: cancelling extended cycle $EXT_NUM ($_why)"
     tmu_obc_wakeup 0 "$EXT_GEN"
     if [ "$EXT_GEN" = "3" ]; then
@@ -870,8 +991,12 @@ extend_cancel() {
     fi
     ccan_tx "$EXT_HI" "$EXT_LO" 8 0 0 0 0 0 0 0 0
     if [ "$ST_MEM" = "sent" ]; then
-        log_rc "SEATS: extended cycle cancelled ($_why) -> neutral frame"
-        seats_neutral
+        if [ "$_veh_on" = "1" ]; then
+            seats_neutral_vehicle_on
+        else
+            log_rc "SEATS: extended cycle cancelled ($_why) -> neutral frame"
+            seats_neutral
+        fi
         ST_MEM="idle"
         ST_SENT_TS=0
         echo "idle" > "$ST"
@@ -1122,6 +1247,7 @@ process_line() {
     l=$1
     case "$l" in
         *"Remote Start URI[/evc/startFATC/stop]"*)
+            WANT_DOORSTATE_ACT=0
             WANT_EXT_LAUNCH=0
             LAUNCH_ABORTED=1
             if [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ]; then
@@ -1172,8 +1298,12 @@ process_line() {
             LAST_BLOWER_STEP=0
             EXT_REM=$(derived_extend_cycles)
             EXT_NUM=0
+            EXT_B0=16
             EXT_START_FRAME=""
             EXT_HOLD_FRAME=""
+            TMU11_START_SEEN=0
+            TMU11_HOLD_SEEN=0
+            WANT_DOORSTATE_ACT=0
             IGN3_WAS_ON=0
             DOOR_OPEN=0
             CAR_UNLOCKED=0
@@ -1187,16 +1317,25 @@ process_line() {
             if parse_tmu11_line "$l" && [ "$P_B0" -ne 0 ]; then
                 EXT_HI=$P_HI
                 EXT_LO=$P_LO
+                EXT_B0=$P_B0
                 [ "$P_HI" -eq 5 ] && EXT_GEN=2 || EXT_GEN=3
-                if [ -z "$EXT_START_FRAME" ]; then
-                    EXT_START_FRAME="$P_FRAME"
-                    if [ "$EXT_GEN" = "3" ]; then
-                        EXT_HOLD_FRAME="$P_HOLD_FALLBACK"
+                if [ "$P_D5" -ne 0 ] || [ "$P_D6" -ne 0 ]; then
+                    TMU11_START_SEEN=1
+                    TMU11_HOLD_SEEN=0
+                else
+                    TMU11_HOLD_SEEN=1
+                fi
+                if [ "$HVAC_OVERRIDE_APPLIED" != "1" ] || [ "$HVAC_OVERRIDE_WANT" != "vent_only" ]; then
+                    if [ -z "$EXT_START_FRAME" ]; then
+                        EXT_START_FRAME="$P_FRAME"
+                        if [ "$EXT_GEN" = "3" ]; then
+                            EXT_HOLD_FRAME="$P_HOLD_FALLBACK"
+                        else
+                            EXT_HOLD_FRAME="$P_FRAME"
+                        fi
                     else
                         EXT_HOLD_FRAME="$P_FRAME"
                     fi
-                else
-                    EXT_HOLD_FRAME="$P_FRAME"
                 fi
             fi
             ;;
@@ -1237,33 +1376,7 @@ process_line() {
                 clear_pending_req
                 if [ "$ST_MEM" = "want" ]; then
                     if [ "$NO_TX" = "0" ]; then
-                        if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-                            # Wait 5s after DoorState[0] when overriding Max Heating so TmsRemoteApp's
-                            # RemoteServiceSendHeating[1] (0x04A2 d2=0x5f) and +4s MakeThreadTimer(4)
-                            # TMU11 [3 9b] hold frame (10 1a 00 01 00 00 00 00) finish before we cancel
-                            # Front Defrost, Rear Defogger, Heated Steering Wheel, and HI setpoint (#24).
-                            [ "$SMART_FROM_MAX_HEAT" = "1" ] && sleep_s 5
-                            apply_vent_only_hvac 1
-                            HVAC_OVERRIDE_APPLIED=1
-                        elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
-                            apply_recirc_override
-                            HVAC_OVERRIDE_APPLIED=1
-                        fi
-                        if [ "$WANT_WHEEL" = "1" ] && [ "$WHEEL_SESSION" = "0" ] && [ "$PROBE_WHEEL_SEEN_ON" = "0" ]; then
-                            log_rc "WHEEL: cold remote climate -> pulsing steering wheel heater ON (0x04CA)"
-                            wheel_pulse
-                            WHEEL_SESSION=1
-                            WANT_WHEEL=0
-                        fi
-                        if [ "$SEAT_TARGET" != "off" ]; then
-                            seats_apply_state "$SEAT_TARGET"
-                            ST_MEM="sent"; echo "sent" > "$ST"
-                            ST_SENT_TS=$(now_s)
-                            echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
-                            SEAT_SESSION=1
-                        else
-                            ST_MEM="idle"; echo "idle" > "$ST"
-                        fi
+                        WANT_DOORSTATE_ACT=1
                     else
                         ST_MEM="idle"; echo "idle" > "$ST"
                     fi
@@ -1290,11 +1403,12 @@ process_line() {
             fi
             if [ "${_ac:-0}" != "0" ] || [ "${_ig:-0}" != "0" ] || [ "${_er:-0}" != "0" ]; then
                 CAR_ON=1
+                WANT_DOORSTATE_ACT=0
                 WANT_EXT_LAUNCH=0
                 LAUNCH_ABORTED=1
                 SESSION_START_TS=0
                 if [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ]; then
-                    extend_cancel "vehicle ACC/IGN ON"
+                    extend_cancel "vehicle ACC/IGN ON" 1
                 else
                     EXT_REM=0; EXT_ACTIVE=0; rm -f "$EXT_ACTF" 2>/dev/null || true
                 fi
@@ -1318,17 +1432,17 @@ process_line() {
             [ -n "$_i3" ] || return 0
             if [ "${_ac:-0}" != "0" ] || [ "${_ig:-0}" != "0" ] || [ "${_mv:-0}" != "0" ] || [ "${_ev:-0}" != "0" ]; then
                 CAR_ON=1
+                WANT_DOORSTATE_ACT=0
                 WANT_EXT_LAUNCH=0
                 LAUNCH_ABORTED=1
                 SESSION_START_TS=0
                 if [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ]; then
-                    extend_cancel "vehicle ACC/IGN/READY"
+                    extend_cancel "vehicle ACC/IGN/READY" 1
                 else
                     EXT_REM=0; EXT_ACTIVE=0; rm -f "$EXT_ACTF" 2>/dev/null || true
                 fi
                 if [ "$ST_MEM" = "sent" ] && [ "$NO_TX" = "0" ]; then
-                    log_rc "SEATS: vehicle ON -> neutral frame"
-                    seats_neutral
+                    seats_neutral_vehicle_on
                 fi
                 ST_MEM="idle"; ST_SENT_TS=0; echo "idle" > "$ST"; rm -f "$ST_TS" 2>/dev/null || true
                 SEAT_SESSION=0
@@ -1423,6 +1537,48 @@ drain_new_lines() {
     rm -f "$NEW.proc" 2>/dev/null || true
 }
 
+run_doorstate_actions() {
+    WANT_DOORSTATE_ACT=0
+    [ "$ST_MEM" = "want" ] && [ "$CAR_ON" = "0" ] || return 0
+    if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+        # Wait until TmsRemoteApp's own TMU11 [03 9b] hold frame (signalName[30], signalMode[0],
+        # d5=0 d6=0, sent 3..11s after start) has been logged in DLT so it never overwrites our
+        # Vent-Only C-CAN target & defrost=0 replacement (#24).
+        if [ "$EXT_GEN" = "3" ] && [ "$TMU11_START_SEEN" = "1" ] && [ "$TMU11_HOLD_SEEN" = "0" ]; then
+            _hw=0
+            while [ "$TMU11_HOLD_SEEN" = "0" ] && [ "$CAR_ON" = "0" ] && [ "$ST_MEM" = "want" ] && [ "$_hw" -lt 13 ]; do
+                sleep_s 1
+                scan_dlt
+                drain_new_lines
+                _hw=$((_hw + 1))
+            done
+            WANT_DOORSTATE_ACT=0
+        fi
+        [ "$ST_MEM" = "want" ] && [ "$CAR_ON" = "0" ] || return 0
+        sleep_s 1
+        apply_vent_only_hvac 1
+        HVAC_OVERRIDE_APPLIED=1
+    elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
+        apply_recirc_override
+        HVAC_OVERRIDE_APPLIED=1
+    fi
+    if [ "$WANT_WHEEL" = "1" ] && [ "$WHEEL_SESSION" = "0" ] && [ "$PROBE_WHEEL_SEEN_ON" = "0" ]; then
+        log_rc "WHEEL: cold remote climate -> pulsing steering wheel heater ON (0x04CA)"
+        wheel_pulse
+        WHEEL_SESSION=1
+        WANT_WHEEL=0
+    fi
+    if [ "$SEAT_TARGET" != "off" ]; then
+        seats_apply_state "$SEAT_TARGET"
+        ST_MEM="sent"; echo "sent" > "$ST"
+        ST_SENT_TS=$(now_s)
+        echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
+        SEAT_SESSION=1
+    else
+        ST_MEM="idle"; echo "idle" > "$ST"
+    fi
+}
+
 extend_launch() {
     WANT_EXT_LAUNCH=0
     LAUNCH_ABORTED=0
@@ -1457,6 +1613,15 @@ extend_launch() {
     EXT_DEADLINE=$((EXT_LAUNCH_TS + MAX_EXT_S))
     printf '%s %s %s\n' "$EXT_GEN" "$EXT_HI" "$EXT_LO" > "$EXT_ACTF"
     smack_open "$EXT_ACTF"
+
+    if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ] && [ "$EXT_GEN" = "3" ]; then
+        _prev_ht=$HAS_TEMP; _prev_tx=$TEMP_X10
+        probe_outside_temp_x10
+        if [ "$HAS_TEMP" != "1" ] && [ "$_prev_ht" = "1" ]; then
+            HAS_TEMP=1; TEMP_X10=$_prev_tx
+        fi
+        update_vent_only_tmu11_frames "$(vent_only_target_d1)"
+    fi
 
     log_rc "EXTEND: starting extended cycle $EXT_NUM ($EXT_REM remaining after this) start=[$EXT_START_FRAME]"
     tmu_obc_wakeup 1 "$EXT_GEN"
@@ -1574,6 +1739,9 @@ check_ext_timers() {
 act_on_lines() {
     WANT_EXT_LAUNCH=0
     drain_new_lines
+    if [ "$WANT_DOORSTATE_ACT" = "1" ] && [ "$NO_TX" = "0" ]; then
+        run_doorstate_actions
+    fi
     if [ "$WANT_EXT_LAUNCH" = "1" ] && [ "$NO_TX" = "0" ]; then
         extend_launch
     fi
@@ -1802,11 +1970,51 @@ case "${1:-seatstate}" in
     sim_once)
         # Deterministic single-pass simulation entrypoint for automated tests
         load_conf
+        _sim_mem="$RUNDIR/rclimate.sim_mem"
+        if [ -f "$ST" ] && [ -f "$_sim_mem" ]; then
+            # shellcheck disable=SC1090
+            . "$_sim_mem"
+        else
+            rm -f "$_sim_mem" 2>/dev/null || true
+        fi
         ST_MEM=$(cat "$ST" 2>/dev/null || echo "idle")
         [ -f "$ST_TS" ] && ST_SENT_TS=$(cat "$ST_TS" 2>/dev/null || echo 0)
         load_pending_req
         scan_dlt
         act_on_lines
+        cat > "$_sim_mem" <<EOF
+SEAT_SESSION=$SEAT_SESSION
+SEAT_TARGET="$SEAT_TARGET"
+WANT_WHEEL=$WANT_WHEEL
+WHEEL_SESSION=$WHEEL_SESSION
+HVAC_OVERRIDE_WANT="$HVAC_OVERRIDE_WANT"
+HVAC_OVERRIDE_APPLIED=$HVAC_OVERRIDE_APPLIED
+SMART_FROM_MAX_HEAT=$SMART_FROM_MAX_HEAT
+MAX_HEAT_H="$MAX_HEAT_H"
+STRG_WHL_ON=$STRG_WHL_ON
+HAS_TEMP=$HAS_TEMP
+TEMP_X10=$TEMP_X10
+SESSION_START_TS=$SESSION_START_TS
+CYCLE_START_TS=$CYCLE_START_TS
+LAST_BLOWER_STEP=$LAST_BLOWER_STEP
+EXT_REM=$EXT_REM
+EXT_NUM=$EXT_NUM
+EXT_ACTIVE=$EXT_ACTIVE
+EXT_GEN=$EXT_GEN
+EXT_HI=$EXT_HI
+EXT_LO=$EXT_LO
+EXT_B0=$EXT_B0
+EXT_START_FRAME="$EXT_START_FRAME"
+EXT_HOLD_FRAME="$EXT_HOLD_FRAME"
+TMU11_START_SEEN=$TMU11_START_SEEN
+TMU11_HOLD_SEEN=$TMU11_HOLD_SEEN
+IGN3_WAS_ON=$IGN3_WAS_ON
+DOOR_OPEN=$DOOR_OPEN
+CAR_UNLOCKED=$CAR_UNLOCKED
+CAR_ON=$CAR_ON
+EXT_LAUNCH_TS=$EXT_LAUNCH_TS
+EXT_DEADLINE=$EXT_DEADLINE
+EOF
         ;;
     watch)
         is_running && exit 0

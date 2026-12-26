@@ -72,8 +72,10 @@ EOF
 IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 grep -q 'HVAC: Smart Vent-Only triggered on Max Heating' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not trigger on warm Max Heating"
 grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not apply Vent-Only HVAC on warm Max Heating"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 24 0 0 0 3 16 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only start replacement (d1=24 = 26.0 C, defrost=0) at 27.0 C"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 24 0 0 0 0 0 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only hold replacement (d1=24 = 26.0 C, defrost=0) at 27.0 C"
 grep -q 'TX \[4 159 8\] 255 255 255 47 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Defrost cancel -> Face+Feet (47)"
-grep -q 'TX \[4 160 8\] 12 255 255 255 255 255 12 255' "$BASE/logs/remote-climate.log" || fail "missing neutral 20.0 C setpoint override (12)"
+grep -q 'TX \[4 160 8\] 24 255 255 255 255 255 24 255' "$BASE/logs/remote-climate.log" || fail "missing ambient-matched 26.0 C setpoint override (24)"
 grep -q 'TX \[4 161 8\] 255 63 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Rear Defogger OFF (0x04A1 d1=63)"
 grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 127 255' "$BASE/logs/remote-climate.log" || fail "missing Steering Wheel Heater cancel press (127)"
 grep -q 'TX \[4 159 8\] 255 95 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing blower step 4 (95)"
@@ -240,9 +242,68 @@ IONIQAPP_SIM_TEMP_C=15.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 grep -q 're-probing outside temperature after IGN3/MCAN wakeup' "$BASE/logs/remote-climate.log" || fail "did not re-probe outside temp on DoorState[0]"
 grep -q 'Smart Vent-Only triggered on Max Heating \[doorstate_wakeup\]' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not trigger after DoorState[0] wakeup at 15.0 C"
 grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "missing Vent-Only HVAC on #24 15.0 C Max Heating"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 7 0 0 0 3 16 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only start replacement (d1=7 = 17.5 C clamp, defrost=0) at 15.0 C"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 7 0 0 0 0 0 0' "$BASE/logs/remote-climate.log" || fail "missing C-CAN 0x039B Vent-Only hold replacement (d1=7 = 17.5 C clamp, defrost=0) at 15.0 C"
 grep -q 'TX \[4 159 8\] 255 255 255 47 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Defrost cancel (47) on #24"
+grep -q 'TX \[4 160 8\] 7 255 255 255 255 255 7 255' "$BASE/logs/remote-climate.log" || fail "missing M-CAN 17.5 C setpoint (7) on #24"
 grep -q 'TX \[4 161 8\] 255 63 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Rear Defogger OFF (63) on #24"
 grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 127 255' "$BASE/logs/remote-climate.log" || fail "missing Wheel Heater cancel (127) on #24"
 grep -q 'TX \[4 162 8\] 255 255 255 255 51 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Seat Vent Low (51 = 0x33) at 15.0 C = vent_t1=15"
+
+#   (b) Late TmsRemoteApp TMU11 hold line after override + IGN3=0 -> extend_launch Cycle 2:
+#       - Must NOT let late TmsRemoteApp 10 1a 00 01 00 00 00 00 overwrite Vent-Only EXT_START_FRAME / EXT_HOLD_FRAME!
+#       - Must call SetCANFixedMicomRecv with verified ayiii signature (2 4 241 12 2 1 / 0)!
+#       - Must update Cycle-2 0x039B target to current outside temp (20.0 C -> d1=12 = 0x0c, defrost=0)!
+: > "$BASE/logs/remote-climate.log"
+echo 7900 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+2026-12-26 00:22:38  EVRemoteServiceSendIG3Rly() TMU11 [3 9b][8] 10 1a 00 01 00 00 00 00
+2026-12-26 00:37:30  [DATA][MICOM][POWER]0x8340 ACC[0], IGN[0], IGN3[0], Moving[0], Stationary[0], IGNAfter8.5[0], TmuEnd[0], RPM[0], EvRdy[0], DTE[0]
+EOF
+IONIQAPP_SIM_TEMP_C=20.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'SetCANFixedMicomRecv ayiii 2 4 241 12 2 1' "$BASE/logs/remote-climate.log" || fail "missing SetCANFixedMicomRecv ayiii 2 4 241 12 2 1 in extend_launch"
+grep -q 'SetCANFixedMicomRecv ayiii 2 4 241 12 2 0' "$BASE/logs/remote-climate.log" || fail "missing SetCANFixedMicomRecv ayiii 2 4 241 12 2 0 in extend_launch"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 12 0 0 0 3 16 0' "$BASE/logs/remote-climate.log" || fail "extend_launch Cycle 2 did not send Vent-Only 0x039B start (d1=12 = 20.0 C, defrost=0)"
+grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 12 0 0 0 0 0 0' "$BASE/logs/remote-climate.log" || fail "extend_launch Cycle 2 did not send Vent-Only 0x039B hold (d1=12 = 20.0 C, defrost=0)"
+if grep -q 'SetCCANMicomRecv ay 11 3 155 8 16 26' "$BASE/logs/remote-climate.log"; then
+    fail "extend_launch Cycle 2 replayed Max Heating 0x1a (26) instead of Vent-Only target!"
+fi
+
+#   (c) Vehicle ON (EvRdy=1) while ioniq-autoheat set Driver Seat Cooling (drv=1, pas=0):
+#       - Must send 0xF2 (242 = driver 0xF untouched, passenger 0x2 OFF), NOT 0x22 (34) which clobbered driver seat!
+: > "$BASE/logs/remote-climate.log"
+printf 'pending=0\ndrv=1\npas=0\n' > "$RUNDIR/autoheat.ign_seats"
+echo 8100 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+2026-12-26 01:00:55  [DATA][MICOM][POWER]0x8340 ACC[1], IGN[1], IGN3[1], Moving[0], Stationary[1], IGNAfter8.5[0], TmuEnd[0], RPM[0], EvRdy[1], DTE[0]
+EOF
+/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'TX \[4 162 8\] 255 255 255 255 242 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing selective 0xF2 (242) preserving driver seat on Vehicle ON"
+if grep -q 'TX \[4 162 8\] 255 255 255 255 34 255 255 255' "$BASE/logs/remote-climate.log"; then
+    fail "rclimate sent 0x22 (34) on Vehicle ON and clobbered driver seat set by autoheat!"
+fi
+
+#   (d) Vehicle ON when ioniq-autoheat set BOTH front seats (drv=1, pas=1) -> must skip 0x04A2 OFF completely (0xFF)!
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+printf 'pending=0\ndrv=1\npas=1\n' > "$RUNDIR/autoheat.ign_seats"
+echo 9000 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+[RSC] Remote Start URI[/evc/startFATC]
+[RSC] [REQUEST] Center Receive Data : airctrl[1], defrost[0], tempvalue[10], heating1[0], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+[Climate] EVRemoteServiceSendIG3Rly() TMU11 [03 9b][8] 10 10 00 00 00 03 10 00
+[Climate]DoorState[0]
+EOF
+IONIQAPP_SIM_TEMP_C=24.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+: > "$BASE/logs/remote-climate.log"
+cat > "$FEED" <<'EOF'
+[DATA][MICOM][POWER]0x8340 ACC[1], IGN[1], IGN3[1], Moving[0], Stationary[1], IGNAfter8.5[0], TmuEnd[0], RPM[0], EvRdy[1], DTE[0]
+EOF
+/bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'keeping both front seats set by autoheat (0xFF)' "$BASE/logs/remote-climate.log" || fail "did not preserve both front seats when drv=1 pas=1"
+if grep -q 'TX \[4 162 8\]' "$BASE/logs/remote-climate.log"; then
+    fail "rclimate transmitted 0x04A2 OFF when autoheat owned both front seats!"
+fi
+rm -f "$RUNDIR/autoheat.ign_seats"
 
 echo "rclimate + autoproj: ok"

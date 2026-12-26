@@ -301,6 +301,34 @@ static void write_last_event(const char *detail) {
     smack_floor(last_path);
 }
 
+/*
+ * Publish per-ignition front-seat ownership to /run/ioniqapp/autoheat.ign_seats so
+ * ioniq-rclimate.sh leaves alone (0xF nibble) any front seat that autoheat is about
+ * to evaluate (pending=1) or has activated/preserved for the current ignition (#24).
+ */
+static void write_ign_seats_state(int pending, int drv_active, int pas_active) {
+    char st_path[PATH_MAX];
+    char tmp_path[PATH_MAX];
+    snprintf(st_path, sizeof(st_path), "%s/autoheat.ign_seats", run_dir());
+    snprintf(tmp_path, sizeof(tmp_path), "%s/autoheat.ign_seats.tmp.%d", run_dir(), (int)getpid());
+
+    FILE *fp = fopen(tmp_path, "w");
+    if (!fp) return;
+    fprintf(fp, "pending=%d\ndrv=%d\npas=%d\n",
+            pending ? 1 : 0, drv_active ? 1 : 0, pas_active ? 1 : 0);
+    fclose(fp);
+    chmod(tmp_path, 0644);
+    smack_floor(tmp_path);
+    (void)rename(tmp_path, st_path);
+    smack_floor(st_path);
+}
+
+static void clear_ign_seats_state(void) {
+    char st_path[PATH_MAX];
+    snprintf(st_path, sizeof(st_path), "%s/autoheat.ign_seats", run_dir());
+    (void)unlink(st_path);
+}
+
 /* ============================================================================
  * Configuration Parsing & Validation
  * ============================================================================ */
@@ -1891,9 +1919,14 @@ static const char *const kZoneShort[NUM_SEATS] = { "Drv", "Pas", "RL", "RR" };
 static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
                              DoorTracker *dt, const char *reason, int is_manual_test,
                              int zone_done[NUM_SEATS], int *wheel_done, int *drv_only_state,
+                             int front_active_out[2],
                              char *summary_out, size_t summary_cap) {
     int64_t now = monotonic_ms();
     int mock = is_mock_mode();
+    if (front_active_out) {
+        front_active_out[0] = 0;
+        front_active_out[1] = 0;
+    }
     CanSnapshot snap;
     DbusConn local_bus;
     dbus_conn_init(&local_bus);
@@ -2011,6 +2044,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
             if (snap.seat_state[z] != 2) {
                 log_msg("ZONE %s [%s]: already active (state=%u != 2) -> preserving existing state",
                         kZoneShort[z], reason, snap.seat_state[z]);
+                if (front_active_out && (z == ZONE_DRV || z == ZONE_PAS)) {
+                    front_active_out[z] = 1;
+                }
                 zone_done[z] = 1;
                 continue;
             }
@@ -2028,6 +2064,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
                     target_seat_state[z] = tgt;
                     seat_sent[z] = 1;
                     zone_done[z] = 1;
+                    if (front_active_out && (z == ZONE_DRV || z == ZONE_PAS)) {
+                        front_active_out[z] = 1;
+                    }
                     int disp_lvl = (tgt == 6) ? 1 : ((tgt == 7) ? 2 : (seat_heat_steps(snap.seat_opt[z]) == 2 ? 2 : 3));
                     apos += (size_t)snprintf(actions + apos, sizeof(actions) - apos, "%s%s L%d",
                                              apos > 0 ? ", " : "", kZoneShort[z], disp_lvl);
@@ -2071,6 +2110,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
                 if (snap.seat_seen[z] && snap.seat_state[z] != 2) {
                     log_msg("ZONE %s [%s]: already active (state=%u != 2) -> preserving existing state",
                             kZoneShort[z], reason, snap.seat_state[z]);
+                    if (front_active_out && (z == ZONE_DRV || z == ZONE_PAS)) {
+                        front_active_out[z] = 1;
+                    }
                     zone_done[z] = 1;
                     continue;
                 }
@@ -2088,6 +2130,9 @@ static int run_autoheat_pass(DbusConn *sys_bus_opt, const AutoHeatConfig *cfg,
                         target_seat_state[z] = vst;
                         seat_sent[z] = 1;
                         zone_done[z] = 1;
+                        if (front_active_out && (z == ZONE_DRV || z == ZONE_PAS)) {
+                            front_active_out[z] = 1;
+                        }
                         int vsteps = snap.seat_seen[z] ? seat_vent_steps(snap.seat_opt[z]) : 3;
                         int disp_vlvl = (vst == 3) ? 1 : ((vst == 4) ? 2 : (vsteps == 2 ? 2 : 3));
                         apos += (size_t)snprintf(actions + apos, sizeof(actions) - apos, "%s%s:V%d",
@@ -2332,7 +2377,7 @@ static int cmd_trigger(const char *reason) {
     int drv_only_state = 0;
     char summary[256] = "";
     int rc = run_autoheat_pass(NULL, &cfg, &dt, reason ? reason : "manual_test", 1,
-                               zone_done, &wheel_done, &drv_only_state, summary, sizeof(summary));
+                               zone_done, &wheel_done, &drv_only_state, NULL, summary, sizeof(summary));
     printf("%s\n", summary[0] ? summary : "err");
     return rc;
 }
@@ -2391,9 +2436,10 @@ static int cmd_watch(void) {
     if (is_mock_mode()) {
         DoorTracker mdt;
         door_tracker_init(&mdt);
-        int zd[NUM_SEATS] = {0, 0, 0, 0}, wd = 0, dos = 0;
+        int zd[NUM_SEATS] = {0, 0, 0, 0}, wd = 0, dos = 0, mfa[2] = {0, 0};
         char sum[256] = "";
-        (void)run_autoheat_pass(NULL, &cfg, &mdt, "mock_boot", 0, zd, &wd, &dos, sum, sizeof(sum));
+        (void)run_autoheat_pass(NULL, &cfg, &mdt, "mock_boot", 0, zd, &wd, &dos, mfa, sum, sizeof(sum));
+        write_ign_seats_state(0, mfa[0], mfa[1]);
         while (!g_stop_flag) {
             if (g_reload_flag) {
                 g_reload_flag = 0;
@@ -2402,6 +2448,7 @@ static int cmd_watch(void) {
             }
             sleep_ms(1000);
         }
+        clear_ign_seats_state();
         unlink(pgf);
         return 0;
     }
@@ -2428,6 +2475,7 @@ static int cmd_watch(void) {
     const char *eval_reason = "ign_on";
     int initial_pass_done = 0;
     int zone_done[NUM_SEATS] = {0, 0, 0, 0};
+    int front_ign_active[2] = {0, 0};
     int wheel_done = 0;
     int drv_only_state = 0;
     int64_t last_sess_try_ms = 0;
@@ -2471,10 +2519,13 @@ static int cmd_watch(void) {
                             ign_on = 1;
                             initial_pass_done = 0;
                             memset(zone_done, 0, sizeof(zone_done));
+                            front_ign_active[0] = 0;
+                            front_ign_active[1] = 0;
                             wheel_done = 0;
                             drv_only_state = 0;
                             eval_due_ms = now + IGN_SETTLE_MS;
                             eval_reason = "boot_ign_on";
+                            write_ign_seats_state(1, 0, 0);
                             door_tracker_save(&dt, ign_on, now);
                             log_msg("initial ask_ign_status=1 -> scheduling auto-heat in %lld ms",
                                     (long long)IGN_SETTLE_MS);
@@ -2491,8 +2542,12 @@ static int cmd_watch(void) {
                 config_load(&cfg);
                 if (!config_any_enabled(&cfg)) break;
                 char sum[256] = "";
+                int pass_front[2] = {0, 0};
                 (void)run_autoheat_pass(&sys_bus, &cfg, &dt, eval_reason, 0,
-                                        zone_done, &wheel_done, &drv_only_state, sum, sizeof(sum));
+                                        zone_done, &wheel_done, &drv_only_state, pass_front, sum, sizeof(sum));
+                front_ign_active[0] |= pass_front[0];
+                front_ign_active[1] |= pass_front[1];
+                write_ign_seats_state(0, front_ign_active[0], front_ign_active[1]);
                 initial_pass_done = 1;
             }
             continue;
@@ -2584,15 +2639,21 @@ static int cmd_watch(void) {
                                     if (ign_on) {
                                         initial_pass_done = 0;
                                         memset(zone_done, 0, sizeof(zone_done));
+                                        front_ign_active[0] = 0;
+                                        front_ign_active[1] = 0;
                                         wheel_done = 0;
                                         drv_only_state = 0;
                                         eval_due_ms = now + IGN_SETTLE_MS;
                                         eval_reason = "ign_on";
+                                        write_ign_seats_state(1, 0, 0);
                                         log_msg("MICOM 0x8340 IGN 0 -> 1 (open=0x%X) -> scheduling auto-heat in 5s",
                                                 dt.cur_open_mask);
                                     } else {
                                         eval_due_ms = 0;
                                         initial_pass_done = 0;
+                                        front_ign_active[0] = 0;
+                                        front_ign_active[1] = 0;
+                                        clear_ign_seats_state();
                                         log_msg("MICOM 0x8340 IGN 1 -> 0 -> disarmed & armed for next ignition");
                                     }
                                 }
@@ -2654,14 +2715,20 @@ static int cmd_watch(void) {
                                 if (ign_on) {
                                     initial_pass_done = 0;
                                     memset(zone_done, 0, sizeof(zone_done));
+                                    front_ign_active[0] = 0;
+                                    front_ign_active[1] = 0;
                                     wheel_done = 0;
                                     drv_only_state = 0;
                                     eval_due_ms = now + IGN_SETTLE_MS;
                                     eval_reason = "ign_status";
+                                    write_ign_seats_state(1, 0, 0);
                                     log_msg("Session ign_status 0 -> 1 -> scheduling auto-heat in 5s");
                                 } else {
                                     eval_due_ms = 0;
                                     initial_pass_done = 0;
+                                    front_ign_active[0] = 0;
+                                    front_ign_active[1] = 0;
+                                    clear_ign_seats_state();
                                     log_msg("Session ign_status 1 -> 0 -> armed for next ignition");
                                 }
                             }
@@ -2676,6 +2743,7 @@ static int cmd_watch(void) {
     dbus_conn_close(&sys_bus);
     dbus_conn_close(&sess_bus);
     if (clu_can_fd >= 0) close(clu_can_fd);
+    clear_ign_seats_state();
     unlink(pgf);
     if (lock_fd >= 0) close(lock_fd);
     log_msg("watcher stopped cleanly");
@@ -2970,6 +3038,27 @@ static int run_selftest(void) {
         clu_temp_cache_apply(&s_ign3, 210000 + CLU_CACHE_EXPIRE_MS + 1000);
         CHECK(s_ign3.used_cached_226 == 0 && fabs(s_ign3.temp_c - 14.0) < 0.01,
               "expired cluster cache (>30m) ignored in favor of live 0x31C");
+
+        /* Verify per-ignition front-seat ownership marker for ioniq-rclimate.sh handoff (#24) */
+        write_ign_seats_state(1, 0, 0);
+        char isp[PATH_MAX];
+        snprintf(isp, sizeof(isp), "%s/autoheat.ign_seats", test_rd);
+        FILE *isf = fopen(isp, "r");
+        CHECK(isf != NULL, "autoheat.ign_seats created");
+        char isbuf[128] = "";
+        size_t isn = fread(isbuf, 1, sizeof(isbuf) - 1, isf);
+        isbuf[isn] = '\0';
+        fclose(isf);
+        CHECK(strcmp(isbuf, "pending=1\ndrv=0\npas=0\n") == 0, "autoheat.ign_seats pending=1");
+        write_ign_seats_state(0, 1, 0);
+        isf = fopen(isp, "r");
+        CHECK(isf != NULL, "autoheat.ign_seats updated");
+        isn = fread(isbuf, 1, sizeof(isbuf) - 1, isf);
+        isbuf[isn] = '\0';
+        fclose(isf);
+        CHECK(strcmp(isbuf, "pending=0\ndrv=1\npas=0\n") == 0, "autoheat.ign_seats pending=0 drv=1 pas=0");
+        clear_ign_seats_state();
+        CHECK(access(isp, F_OK) != 0, "autoheat.ign_seats cleared on IGN OFF");
 
         char dp[PATH_MAX];
         snprintf(dp, sizeof(dp), "%s/autoheat.doors", test_rd);

@@ -4,6 +4,29 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.21] — 2026-12-26 — Latched C-CAN `0x039B` Replacement for Summer Vent-Only, Ignition Seat-Cooling Handoff Fix, and Extended-Cycle OBC Wakeup Fix (`#24`)
+
+- **Keeps `Smart` / `Always` Summer Vent-Only latched in the HVAC controller instead of reverting to `27 °C (HI) + Front Defrost` (`#24`, tested in-car & root-caused with `@MMMZZZZ`):**
+  - During a Bluelink remote climate session, the head unit's Micom keeps repeating Bluelink's periodic C-CAN climate request (`0x039B`, every `200 ms`) for the entire parked session, which previously overrode M-CAN panel commands and kept Max Heating (`27.0 °C / HI` + front windshield defrost) active.
+  - **Remote Climate** now waits until `TmsRemoteApp` finishes sending its own `0x039B` hold frame (`3 – 11 s` after remote start), then replaces the latched `0x039B` C-CAN target with an **ambient-matched temperature** (matching the outside temperature clamped to **`17.5 °C – 26.0 °C`**, with `defrost = 0`) and carries that replacement across **all extended climatization cycles** (`Cycle 2+`), while also turning off the rear defogger and heated steering wheel.
+- **Fixes Remote Climate turning off driver/passenger seat heating or cooling just set by Ignition Auto-Comfort when starting the car (`#24`):**
+  - Previously, switching the car ON after a remote climate session could cause **Remote Climate**'s cleanup pulse (`0x04A2` `0x22` = both front seats OFF) to arrive `1 – 2 s` *after* **Ignition Auto-Comfort** (`ioniq-autoheat`) had already turned your driver or passenger seat ON.
+  - `ioniq-autoheat` and `ioniq-rclimate.sh` now coordinate per-ignition front-seat ownership (`/run/ioniqapp/autoheat.ign_seats`): when you start the car, **Remote Climate** leaves untouched (`0xF` nibble, e.g. `0xF2` or `0xFF`) any front seat that **Ignition Auto-Comfort** activated or preserved for your drive, while still turning off unoccupied remote-warmed/cooled seats.
+- **Fixes GEN3 `SetCANFixedMicomRecv` D-Bus signature during `> 15 min` extended remote climate cycles (`#24`):**
+  - Fixes the `SetCANFixedMicomRecv` Micom D-Bus call (`0x04F1` `MCAN_3GEN_HU_IG3_REQUEST`) from `ayii` to the verified `ayiii` signature (`canid=[0x04,0xF1], startbit=12, size=2, data=1/0`), eliminating the `rc=1` warning in `remote-climate.log`.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-rclimate.sh`, `tests/rclimate.sh`:
+  - `parse_tmu11_line()` / `process_line()` track `EXT_B0`, `P_D5`, `P_D6`, `TMU11_START_SEEN`, and `TMU11_HOLD_SEEN`, deferring `DoorState[0]` execution to `run_doorstate_actions()` after `drain_new_lines()`. When `HVAC_OVERRIDE_WANT="vent_only"` on GEN3 (`0x039B`), `run_doorstate_actions()` polls `scan_dlt` up to `13 s` until `TmsRemoteApp`'s `signalName[30], signalMode[0]` hold frame (`d5 == 0 && d6 == 0`) is observed in DLT, then `apply_vent_only_hvac()` computes `vent_only_target_d1()` (`d1 = round((temp_C - 14.0) * 2)`, clamped to `7..24` = `17.5..26.0 °C`, avoiding `0x06` `LO` and `0x1A` `HI`), transmits replacement `0x039B` start (`d5=3, d6=16`) + `3 s` + hold (`d5=0, d6=0`) via `SetCCANMicomRecv`, and stores those frames in `EXT_START_FRAME` / `EXT_HOLD_FRAME` (with ambient re-probe on `extend_launch()` Cycle 2+ and protection against late `TMU11` log lines).
+  - `tmu_obc_wakeup()` updates `SetCANFixedMicomRecv` to `ayiii 2 4 241 12 2 "$_on"` (verified against `micommanager_userspace` introspection XML at `0x66199` and `TmsRemoteApp::EV_MMCanOBCWakeup` at `0x151bd7` / `0x16436f`).
+  - `sleep_seat_pulse()` widens `0x04A2` pulses to `0.35 s` (matching `TmsRemoteApp::RemoteServiceSendSeatHeating`'s `0.3 s` `MakeThreadTimer`), and `seats_neutral_vehicle_on()` (called on both Cycle-1 Vehicle ON and `extend_cancel(..., 1)`) waits for `autoheat.ign_seats` `pending=0` and sends `0xFF` (skip), `0xF2`, `0x2F`, or `0x22` per front seat.
+- `backend/ioniq-autoheat.c`: Publishes `/run/ioniqapp/autoheat.ign_seats` (`pending=1` on `IGN 0 -> 1`, `pending=0 drv=<0|1> pas=<0|1>` after `run_autoheat_pass()`, unlinked on `IGN 1 -> 0` or exit), counting both newly transmitted and actively preserved front seats. Covered in `--selftest`.
+</details>
+
+---
+
 ## [v2.8.20] — 2026-12-26 — Cluster-Matched Outside Temperature & Post-Startup Override Timing for `Smart` Summer Vent-Only (`#24`)
 
 - **Matches instrument-cluster outside temperature (`15 °C` on dashboard vs `14.0 °C` raw HVAC thermistor) for `Smart` Vent-Only and `Auto °C` Seat Heating/Cooling (`#24`, reported with logs by `@MMMZZZZ`):**
