@@ -15,11 +15,12 @@
 # Usage: ioniq-autoproj.sh {on|off|state|watcher_state|watch|trip_once|restart|stop}
 set -u
 
-PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
+PATH=${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin:/usr/bin:/bin
 export PATH
 
 BASE=${IONIQAPP_BASE:-/rw_data/ioniqapp}
 RUNDIR=${IONIQAPP_RUNDIR:-/run/ioniqapp}
+DBUS_SEND=${IONIQ_DBUS_SEND:-dbus-send}
 IAP2_STATE=${IONIQAPP_IAP2_STATE:-/run/iap2bt/state}
 AA_ACTIVE=${IONIQAPP_AA_ACTIVE:-/run/iap2bt/aa.active}
 TCP_PROC=${IONIQAPP_TCP_PROC:-/proc/net/tcp /proc/net/tcp6}
@@ -93,7 +94,7 @@ sleep_settle() {
 ask_appmgr_i32() {
     _member=$1
     shift
-    _out=$(dbus-send --session --print-reply --reply-timeout=1500 \
+    _out=$("$DBUS_SEND" --session --print-reply --reply-timeout=1500 \
         --dest=com.lge.hyundai.avn.appmanager /Information \
         "com.lge.avn.appmanager.info.$_member" "$@" 2>/dev/null | tail -n 1 | tr -s ' ')
     case "$_out" in
@@ -195,7 +196,7 @@ auto_foreground_for_trip() {
             sleep_settle
             _draw2=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo 11)
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before CarPlay switch -> skipped"; return 0; }
-            dbus-send --session --print-reply --reply-timeout=2500 \
+            "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
                 --dest=com.lge.hyundai.avn.appmanager /transition \
                 com.lge.avn.appmanager.screentransition.request \
                 int32:304 int32:110 int32:41 int32:1 int32:0 >/dev/null 2>&1 || true
@@ -207,7 +208,7 @@ auto_foreground_for_trip() {
             sleep_settle
             _draw2=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo 11)
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before Android Auto switch -> skipped"; return 0; }
-            dbus-send --session --print-reply --reply-timeout=2500 \
+            "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
                 --dest=com.lge.hyundai.avn.appmanager /transition \
                 com.lge.avn.appmanager.screentransition.request \
                 int32:304 int32:111 int32:42 int32:1 int32:0 >/dev/null 2>&1 || true
