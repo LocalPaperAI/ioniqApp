@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Syntax of shell and Python scripts
+        run: |
+          git ls-files '*.sh' | while IFS= read -r f; do
+            case "$(head -n 1 "$f")" in
+              *bash*) bash -n "$f" ;;
+              *) sh -n "$f" ;;
+            esac || { echo "::error file=$f::syntax error"; exit 1; }
+          done
+          git ls-files '*.py' | xargs python3 -m py_compile
+
+      - name: ShellCheck (errors only)
+        run: git ls-files '*.sh' | xargs shellcheck -S error
+
+      - name: Texts exist in every language
+        run: make check-i18n
+
+      - name: UI code runs on the car's Qt 5.4 (ES5)
+        run: python3 scripts/check_qml.py
+
+      - name: UI files have no syntax errors
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qtdeclarative5-dev-tools
+          /usr/lib/qt5/bin/qmllint ui/*.qml
+
+      - name: Shell tests
+        run: for t in tests/*.sh; do echo "== $t"; sh "$t"; done
+
+      - name: Shell tests with sh and awk of the car's BusyBox version
+        run: sh scripts/test-busybox.sh tests/*.sh
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install LLVM / binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm binutils
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.14.0
+
+      - name: Build the USB packages
+        run: |
+          make release
+          ./build/ioniq-autoheat --selftest
+          ./scripts/make-release.sh --zips-dir dist/zips
+
+      - name: Upload the USB packages, to try a change in the car before it is merged
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: IONIQ-Tools-USB-Packages-test
+          path: dist/zips/*.zip
+          retention-days: 7
