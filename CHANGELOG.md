@@ -4,6 +4,25 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.27] — 2026-12-26 — Reliable Cold-Boot Auto-Open CarPlay / Android Auto Across Initial Session Resets & Split-View Profile Loads (`addioCable#76`)
+
+- **Fixes "Auto-Open CarPlay / Android Auto" occasionally staying on the Home Screen after a cold boot when wireless CarPlay connects in two stages (`addioCable#76`, reported with cold-boot logs by `@laserranger3000`):**
+  - **What happened on cold boot:**
+    1. `iap2bt` appends timestamped milestone lines (`0.0 start`, …, `40.3 carplay_start_sent`, `45.4 tunnel_carplay_start_sent`) to `/run/iap2bt/state`, whereas `ioniq-autoproj.sh` previously read the first line (`head -n 1`) instead of the latest line (`tail -n 1`), allowing the first foreground request to fire before the Wi-Fi CarPlay tunnel had finished settling.
+    2. Even more importantly, on a cold boot (`~60–64 s` uptime), `AppProjection` and `UserProfileManager` finish loading your driver profile (including Split-View display geometry sync `#78`), which briefly tears down the initial CarPlay tunnel (`48.3 tunnel_end` → `ApplicationManager` returns to the Home Screen) before Session #2 reconnects cleanly ~8 seconds later (`~71.7 s` uptime). Because the watcher exited immediately after its first `screentransition.request`, it did not re-open Session #2 once it stabilized.
+  - **How it is fixed:** `ioniq-autoproj.sh` now parses the latest timestamped stage in `/run/iap2bt/state`, widens the cold-boot window to ~120 s, and watches for ~15 s after opening CarPlay/Android Auto: if the session resets during cold-boot initialization and drops the display back to the Home Screen, it automatically opens Session #2 once the tunnel stabilizes — while standing down immediately if you manually tap **Home** while CarPlay/Android Auto is still active or switch to any other app.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-autoproj.sh`, `tests/autoproj.sh`:
+  - `latest_iap2_stage()` reads `tail -n 1 "$IAP2_STATE"` and strips the leading `<elapsed_s> ` timestamp emitted by `iap2bt`'s append-mode `state()` logger (`src/main.rs:110`), and `cp_session_ready()` whitelists active Wi-Fi tunnel stages (`tunnel_*`, excluding `tunnel_end*` / `tunnel_session_closed*`) alongside wired-USB idle stages (`start`, `mfi_ok`, `adapter_found`, `listen_ok*`, `receiver_info_*`, `waiting_for_phone`).
+  - Re-verifies `cp_session_ready` / `aa_session_ready` after `sleep_settle`, widens `MAX_STEPS` to `80` (`~120 s`), and adds `stabilize_after_open()` (`STABILIZE_STEPS=10` / `~15 s`, bounded by `MAX_ATTEMPTS=3`) distinguishing a cold-boot session teardown (`_s_rdy=0` or unapplied transition `_reached=0`) from a deliberate user return to `APP_HOME (11)` while `_s_rdy=1` and `_reached=1`.
+  - Adds regression cases `case5` (multi-line timestamped `/run/iap2bt/state` + Session #1 `48.3 tunnel_session_closed` teardown → Session #2 `57.2 tunnel_carplay_start_sent` re-open) and `case6` (manual user return to `APP_HOME` while tunnel stays active → no second force-open) in `tests/autoproj.sh`.
+</details>
+
+---
+
 ## [v2.8.26] — 2026-12-26 — Non-Bluelink IONIQ 6 `can0` 12V Battery Fallback (`%`) & Built-In Raw SocketCAN Bus Inventory (`#28`)
 
 - **Adds automatic `can0` 12V battery (`%`) fallback on non-Bluelink IONIQ 6 trims where `can1` is unwired (`#28`, reported with CAN captures by `@formalistanbul`):**

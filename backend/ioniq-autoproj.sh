@@ -26,7 +26,9 @@ AA_ACTIVE=${IONIQAPP_AA_ACTIVE:-/run/iap2bt/aa.active}
 TCP_PROC=${IONIQAPP_TCP_PROC:-/proc/net/tcp /proc/net/tcp6}
 POLL_SLEEP=${IONIQ_AUTOPROJ_POLL_SLEEP:-1.5}
 SETTLE_SLEEP=${IONIQ_AUTOPROJ_SETTLE_SLEEP:-1}
-MAX_STEPS=${IONIQ_AUTOPROJ_MAX_STEPS:-60}
+MAX_STEPS=${IONIQ_AUTOPROJ_MAX_STEPS:-80}
+STABILIZE_STEPS=${IONIQ_AUTOPROJ_STABILIZE_STEPS:-10}
+MAX_ATTEMPTS=${IONIQ_AUTOPROJ_MAX_ATTEMPTS:-3}
 LOGDIR="$BASE/logs"
 mkdir -p "$LOGDIR" "$RUNDIR" 2>/dev/null || { LOGDIR=/tmp; RUNDIR=/tmp; }
 
@@ -106,16 +108,40 @@ ask_appmgr_i32() {
     return 1
 }
 
+latest_iap2_stage() {
+    [ -r "$IAP2_STATE" ] || return 1
+    tail -n 1 "$IAP2_STATE" 2>/dev/null | awk '
+        {
+            sub(/\r$/, "")
+            if ($1 ~ /^[0-9]+(\.[0-9]+)?$/ && NF >= 2) {
+                sub(/^[0-9]+(\.[0-9]+)?[[:space:]]+/, "")
+            }
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+            print
+        }
+    '
+}
+
 cp_session_ready() {
     _cp_en=$(ask_appmgr_i32 ask_carplay_play_enable_status || echo 0)
     [ "$_cp_en" = "1" ] || return 1
-    # When wireless iap2bt is active, wait until startSession (tunnel_start / tunnel_*) has completed
-    # so we never switch to APP_CARPLAY (110) mid-RTSP SETUP before the video/session pipeline is live.
-    # Wired USB CarPlay leaves iap2bt in waiting_for_phone / listen_ok / receiver_info_ok (or absent).
+    # iap2bt appends timestamped milestones ("44.6 tunnel_start") to /run/iap2bt/state.
+    # Require the latest stage to be an active Wi-Fi CarPlay tunnel (tunnel_*, excluding
+    # tunnel_end / tunnel_session_closed), while still allowing wired USB CarPlay when
+    # iap2bt is idle (waiting_for_phone / listen_ok / receiver_info_*).
     if [ -r "$IAP2_STATE" ]; then
-        _st=$(head -n 1 "$IAP2_STATE" 2>/dev/null | tr -d '\r\n ')
+        _st=$(latest_iap2_stage || echo "")
         case "$_st" in
-            session_start*|session_resync*|spp_connected*|bt_data*|identified*|authenticated*|subscribed*|wifi_config_sent*|carplay_start_sent*|setup_teardown*)
+            ""|start|mfi_ok|adapter_found|listen_ok*|receiver_info_*|waiting_for_phone)
+                return 0
+                ;;
+            tunnel_end*|tunnel_session_closed*)
+                return 1
+                ;;
+            tunnel_*)
+                return 0
+                ;;
+            *)
                 return 1
                 ;;
         esac
@@ -149,13 +175,69 @@ aa_session_ready() {
     [ "$_aa_ok" = "1" ]
 }
 
-# Polls up to ~90s after boot / ignition wake to auto-foreground projection once on APP_HOME (11).
+# Watches ~15s after auto-opening projection so that if a cold-boot session resets
+# (e.g. UserProfileManager Split-View resize reconnect or early RTSP teardown) and
+# drops the screen back to APP_HOME (11), we re-open once Session #2 stabilizes —
+# while standing down immediately if the driver manually returns to Home while the
+# session is still active, or switches to any other app.
+stabilize_after_open() {
+    _why_s=$1
+    _tgt_s=$2
+    _kind_s=$3
+    _stab=0
+    _reached=0
+    _home_stuck=0
+    while [ "$_stab" -lt "$STABILIZE_STEPS" ] && [ "$_step" -lt "$MAX_STEPS" ] && is_enabled; do
+        sleep_poll
+        _stab=$((_stab + 1))
+        _step=$((_step + 1))
+        _ign_s=$(ask_appmgr_i32 ask_ign_status || echo 1)
+        if [ "$_ign_s" = "0" ]; then
+            log_ap "[$_why_s] ign_status=0 during stabilization -> done"
+            return 0
+        fi
+        _s_rdy=0
+        if [ "$_kind_s" = "cp" ]; then
+            cp_session_ready && _s_rdy=1
+        else
+            aa_session_ready && _s_rdy=1
+        fi
+        _dr=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo "$_tgt_s")
+        if [ "$_dr" = "$_tgt_s" ]; then
+            _reached=1
+            _home_stuck=0
+            continue
+        fi
+        if [ "$_dr" = "11" ] || [ "$_dr" = "10" ]; then
+            if [ "$_s_rdy" != "1" ]; then
+                log_ap "[$_why_s] $_kind_s session reset during cold-boot stabilization -> waiting to re-open on Home"
+                return 1
+            fi
+            if [ "$_reached" = "1" ]; then
+                log_ap "[$_why_s] driver returned to Home while $_kind_s stayed active -> standing down"
+                return 0
+            fi
+            _home_stuck=$((_home_stuck + 1))
+            if [ "$_home_stuck" -ge 2 ]; then
+                log_ap "[$_why_s] still on Home after $_kind_s transition request -> retrying"
+                return 1
+            fi
+            continue
+        fi
+        log_ap "[$_why_s] driver switched to app $_dr -> standing down"
+        return 0
+    done
+    return 0
+}
+
+# Polls up to ~120s after boot / ignition wake to auto-foreground projection once on APP_HOME (11).
 # Note: ApplicationManager's com.lge.avn.appmanager.info.ask_drawing_application and
 # ask_appmanager_application take mandatory in-arg `int32:1` (front display plane = 1).
 auto_foreground_for_trip() {
     _why=$1
     _step=0
     _saw_home=0
+    _attempts=0
     while [ "$_step" -lt "$MAX_STEPS" ] && is_enabled; do
         _step=$((_step + 1))
         if ! load_session_bus; then
@@ -176,7 +258,11 @@ auto_foreground_for_trip() {
                 ;;
             110|111)
                 log_ap "[$_why] projection already in foreground (app $_draw)"
-                return 0
+                _k="cp"; [ "$_draw" = "111" ] && _k="aa"
+                if stabilize_after_open "$_why" "$_draw" "$_k"; then
+                    return 0
+                fi
+                continue
                 ;;
             11)
                 _saw_home=1
@@ -194,26 +280,44 @@ auto_foreground_for_trip() {
         # Drawing app is APP_HOME (11): check CarPlay (110) then Android Auto (111)
         if cp_session_ready; then
             sleep_settle
+            cp_session_ready || continue
             _draw2=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo 11)
+            if [ "$_draw2" = "110" ] || [ "$_draw2" = "111" ]; then
+                log_ap "[$_why] projection already in foreground (app $_draw2)"
+                return 0
+            fi
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before CarPlay switch -> skipped"; return 0; }
+            _attempts=$((_attempts + 1))
             "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
                 --dest=com.lge.hyundai.avn.appmanager /transition \
                 com.lge.avn.appmanager.screentransition.request \
                 int32:304 int32:110 int32:41 int32:1 int32:0 >/dev/null 2>&1 || true
-            log_ap "[$_why] APP_HOME (11) -> auto-opened Apple CarPlay (app 110, reason 41)"
-            return 0
+            log_ap "[$_why] APP_HOME (11) -> auto-opened Apple CarPlay (app 110, reason 41, attempt $_attempts)"
+            if [ "$_attempts" -ge "$MAX_ATTEMPTS" ] || stabilize_after_open "$_why" 110 cp; then
+                return 0
+            fi
+            continue
         fi
 
         if aa_session_ready; then
             sleep_settle
+            aa_session_ready || continue
             _draw2=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo 11)
+            if [ "$_draw2" = "110" ] || [ "$_draw2" = "111" ]; then
+                log_ap "[$_why] projection already in foreground (app $_draw2)"
+                return 0
+            fi
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before Android Auto switch -> skipped"; return 0; }
+            _attempts=$((_attempts + 1))
             "$DBUS_SEND" --session --print-reply --reply-timeout=2500 \
                 --dest=com.lge.hyundai.avn.appmanager /transition \
                 com.lge.avn.appmanager.screentransition.request \
                 int32:304 int32:111 int32:42 int32:1 int32:0 >/dev/null 2>&1 || true
-            log_ap "[$_why] APP_HOME (11) -> auto-opened Android Auto (app 111, reason 42)"
-            return 0
+            log_ap "[$_why] APP_HOME (11) -> auto-opened Android Auto (app 111, reason 42, attempt $_attempts)"
+            if [ "$_attempts" -ge "$MAX_ATTEMPTS" ] || stabilize_after_open "$_why" 111 aa; then
+                return 0
+            fi
+            continue
         fi
 
         sleep_poll

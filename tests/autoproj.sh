@@ -97,9 +97,25 @@ case "$member" in
             else
                 rm -f "$STATE_DIR/iap2_state_seq" "$STATE_DIR/iap2_state_seq.tmp"
             fi
-            printf '%s\n' "$st_first" > "$MOCK_IAP2_STATE"
+            if [ -f "$STATE_DIR/iap2_append_mode" ]; then
+                printf '%s\n' "$st_first" >> "$MOCK_IAP2_STATE"
+            else
+                printf '%s\n' "$st_first" > "$MOCK_IAP2_STATE"
+            fi
         fi
-        val=$(read_val cp_en 0)
+        if [ -f "$STATE_DIR/cp_en_seq" ]; then
+            ce_first=$(head -n 1 "$STATE_DIR/cp_en_seq")
+            tail -n +2 "$STATE_DIR/cp_en_seq" > "$STATE_DIR/cp_en_seq.tmp" || true
+            if [ -s "$STATE_DIR/cp_en_seq.tmp" ]; then
+                mv "$STATE_DIR/cp_en_seq.tmp" "$STATE_DIR/cp_en_seq"
+            else
+                rm -f "$STATE_DIR/cp_en_seq" "$STATE_DIR/cp_en_seq.tmp"
+                printf '%s\n' "$ce_first" > "$STATE_DIR/cp_en"
+            fi
+            val="$ce_first"
+        else
+            val=$(read_val cp_en 0)
+        fi
         printf 'method return time=1.0 sender=:1.1 -> destination=:1.99 serial=2 reply_serial=1\n   int32 %s\n' "$val"
         exit 0
         ;;
@@ -111,6 +127,18 @@ case "$member" in
         ;;
     com.lge.avn.appmanager.screentransition.request)
         printf '%s\n' "$args" >> "$STATE_DIR/transitions.log"
+        if [ ! -f "$STATE_DIR/no_auto_draw_update" ]; then
+            case "$args" in
+                *"int32:110 "*)
+                    [ "$(read_val draw 11)" != "ERR" ] && printf '110\n' > "$STATE_DIR/draw"
+                    printf '110\n' > "$STATE_DIR/appmgr_app"
+                    ;;
+                *"int32:111 "*)
+                    [ "$(read_val draw 11)" != "ERR" ] && printf '111\n' > "$STATE_DIR/draw"
+                    printf '111\n' > "$STATE_DIR/appmgr_app"
+                    ;;
+            esac
+        fi
         printf 'method return time=1.0 sender=:1.1 -> destination=:1.99 serial=2 reply_serial=1\n   int32 1\n'
         exit 0
         ;;
@@ -148,14 +176,15 @@ IONIQAPP_AA_ACTIVE="$CASE_DIR/aa.active" \
 IONIQAPP_TCP_PROC="$CASE_DIR/tcp" \
 IONIQ_AUTOPROJ_POLL_SLEEP=0.01 \
 IONIQ_AUTOPROJ_SETTLE_SLEEP=0.01 \
-IONIQ_AUTOPROJ_MAX_STEPS=10 \
+IONIQ_AUTOPROJ_STABILIZE_STEPS=2 \
+IONIQ_AUTOPROJ_MAX_STEPS=12 \
 sh "$SCRIPT" trip_once boot
 
 [ -f "$CASE_DIR/dbus/transitions.log" ] || fail "case1: expected CarPlay transition request"
 [ "$(wc -l < "$CASE_DIR/dbus/transitions.log" | tr -d ' ')" = "1" ] || fail "case1: expected exactly 1 transition"
 grep -q '^int32:304 int32:110 int32:41 int32:1 int32:0$' "$CASE_DIR/dbus/transitions.log" || fail "case1: unexpected CarPlay transition args"
 [ "$(cat "$CASE_DIR/iap2.state")" = "tunnel_start" ] || fail "case1: switched before tunnel_start!"
-grep -q 'auto-opened Apple CarPlay (app 110, reason 41)' "$CASE_DIR/base/logs/autoproj.log" || fail "case1: missing autoproj.log entry"
+grep -q 'auto-opened Apple CarPlay (app 110, reason 41' "$CASE_DIR/base/logs/autoproj.log" || fail "case1: missing autoproj.log entry"
 
 # ---- Case 2: Fallback to ask_appmanager_application int32:1 when ask_drawing_application fails ----
 run_case case2
@@ -239,5 +268,93 @@ sh "$SCRIPT" trip_once boot
 
 [ -f "$CASE_DIR/dbus/transitions.log" ] || fail "case4b: live Wireless AA (:14A8 ESTABLISHED) did not switch"
 grep -q '^int32:304 int32:111 int32:42 int32:1 int32:0$' "$CASE_DIR/dbus/transitions.log" || fail "case4b: unexpected AA transition args"
+
+# ---- Case 5: Real multi-line timestamped /run/iap2bt/state + cold-boot Session #1 teardown & Session #2 re-open (#76 @laserranger3000) ----
+run_case case5
+: > "$CASE_DIR/dbus/iap2_append_mode"
+cat > "$CASE_DIR/iap2.state" <<'EOF'
+0.0 start
+0.1 mfi_ok
+0.4 listen_ok CarPlay
+1.8 waiting_for_phone
+34.2 session_start
+EOF
+cat > "$CASE_DIR/dbus/iap2_state_seq" <<'EOF'
+40.3 carplay_start_sent
+45.4 tunnel_carplay_start_sent
+45.4 tunnel_carplay_start_sent
+48.3 tunnel_session_closed
+51.3 session_resync
+52.4 carplay_start_sent
+57.2 tunnel_carplay_start_sent
+57.2 tunnel_carplay_start_sent
+57.2 tunnel_carplay_start_sent
+57.2 tunnel_carplay_start_sent
+EOF
+# Poll 1: 11 (40.3 carplay_start_sent -> wait)
+# Poll 2: 11 (45.4 tunnel_carplay_start_sent -> settle -> check cp_ready -> draw2=11 -> open #1!)
+# Stab 1: 110 (48.3 tunnel_session_closed -> still 110 momentarily? next poll drops to 11!)
+cat > "$CASE_DIR/dbus/draw_seq" <<'EOF'
+11
+11
+11
+11
+11
+11
+11
+EOF
+printf '1\n' > "$CASE_DIR/dbus/cp_en"
+
+PATH="$MOCKBIN:$PATH" \
+DBUS_SESSION_BUS_ADDRESS="unix:abstract=/tmp/dbus-mock" \
+MOCK_DBUS_DIR="$CASE_DIR/dbus" \
+MOCK_IAP2_STATE="$CASE_DIR/iap2.state" \
+IONIQAPP_BASE="$CASE_DIR/base" \
+IONIQAPP_RUNDIR="$CASE_DIR/run" \
+IONIQAPP_IAP2_STATE="$CASE_DIR/iap2.state" \
+IONIQAPP_AA_ACTIVE="$CASE_DIR/aa.active" \
+IONIQAPP_TCP_PROC="$CASE_DIR/tcp" \
+IONIQ_AUTOPROJ_POLL_SLEEP=0.01 \
+IONIQ_AUTOPROJ_SETTLE_SLEEP=0.01 \
+IONIQ_AUTOPROJ_STABILIZE_STEPS=3 \
+IONIQ_AUTOPROJ_MAX_STEPS=25 \
+sh "$SCRIPT" trip_once boot
+
+[ -f "$CASE_DIR/dbus/transitions.log" ] || fail "case5: expected CarPlay transitions"
+[ "$(wc -l < "$CASE_DIR/dbus/transitions.log" | tr -d ' ')" = "2" ] || fail "case5: expected 2 CarPlay transitions (Session #1 + Session #2 after cold-boot teardown), got $(wc -l < "$CASE_DIR/dbus/transitions.log")"
+grep -q 'session reset during cold-boot stabilization -> waiting to re-open on Home' "$CASE_DIR/base/logs/autoproj.log" || fail "case5: missing cold-boot stabilization re-open log"
+[ "$(cat "$CASE_DIR/dbus/draw")" = "110" ] || fail "case5: final screen should be CarPlay (110)"
+
+# ---- Case 6: Driver manually returns to Home (110 -> 11) while CarPlay tunnel stays healthy -> stands down (no 2nd force-open!) ----
+run_case case6
+cat > "$CASE_DIR/iap2.state" <<'EOF'
+0.0 start
+57.2 tunnel_carplay_start_sent
+EOF
+printf '1\n' > "$CASE_DIR/dbus/cp_en"
+# Poll 1: 11, Settle check: 11 -> open #1 -> Stab 1: 110 (_reached=1) -> Stab 2: 11 (driver tapped Home while tunnel still active!)
+cat > "$CASE_DIR/dbus/draw_seq" <<'EOF'
+11
+11
+110
+11
+EOF
+
+PATH="$MOCKBIN:$PATH" \
+DBUS_SESSION_BUS_ADDRESS="unix:abstract=/tmp/dbus-mock" \
+MOCK_DBUS_DIR="$CASE_DIR/dbus" \
+IONIQAPP_BASE="$CASE_DIR/base" \
+IONIQAPP_RUNDIR="$CASE_DIR/run" \
+IONIQAPP_IAP2_STATE="$CASE_DIR/iap2.state" \
+IONIQAPP_AA_ACTIVE="$CASE_DIR/aa.active" \
+IONIQAPP_TCP_PROC="$CASE_DIR/tcp" \
+IONIQ_AUTOPROJ_POLL_SLEEP=0.01 \
+IONIQ_AUTOPROJ_SETTLE_SLEEP=0.01 \
+IONIQ_AUTOPROJ_STABILIZE_STEPS=4 \
+IONIQ_AUTOPROJ_MAX_STEPS=15 \
+sh "$SCRIPT" trip_once boot
+
+[ "$(wc -l < "$CASE_DIR/dbus/transitions.log" | tr -d ' ')" = "1" ] || fail "case6: must NOT re-open CarPlay when driver manually returned to Home!"
+grep -q 'driver returned to Home while cp stayed active -> standing down' "$CASE_DIR/base/logs/autoproj.log" || fail "case6: missing manual Home stand-down log"
 
 echo "autoproj.sh tests: ALL PASSED"
