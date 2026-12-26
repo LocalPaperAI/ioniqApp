@@ -930,6 +930,12 @@ static void handle_client(int cfd) {
     char *p = resp;
     while (*p && isspace((unsigned char)*p)) p++;
 
+    /* The polls (status, saved) run all the time and would fill the log; the app shows those as offline */
+    if (!is_status && !is_saved && (cres != CTL_OK || (*p != '{' && *p != '[')))
+        fprintf(stderr, "ioniqappd: action %s failed: %s, rc=%d\n", action,
+                cres == CTL_TIMEOUT ? "timeout" : cres == CTL_TRUNCATED ? "answer too long" :
+                cres == CTL_OK ? "no JSON answer" : "error", exit_code);
+
     if (cres == CTL_TIMEOUT) {
         send_json(cfd, 504, "Gateway Timeout", "{\"ok\":false,\"error\":\"ctl_timeout\"}");
     } else if (cres == CTL_TRUNCATED) {

@@ -201,7 +201,32 @@ redact_stream() {
         }
         return out str
     }
+    # An IPv6 address made from the MAC holds all of it: fe80::1234:56ff:fe78:9abc is 10:34:56:78:9a:bc.
+    # /proc/net/tcp6 writes a link-local address as 000080FE00000000 and 16 more digits.
+    function mask_eui64(str,    out, m, k) {
+        out = ""
+        while (match(str, /[0-9A-Fa-f]+:[0-9A-Fa-f]*[Ff][Ff]:[Ff][Ee][0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f]+/)) {
+            k = RSTART
+            m = substr(str, k, RLENGTH)
+            out = out substr(str, 1, k - 1)
+            str = substr(str, k + RLENGTH)
+            sub(/:[Ff][Ee][0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f]+$/, ":fexx:xxxx", m)
+            out = out m
+        }
+        str = out str
+        out = ""
+        while ((k = index(str, "000080FE00000000")) > 0) {
+            out = out substr(str, 1, k + 15)
+            str = substr(str, k + 16)
+            if (match(str, /^[0-9A-F]+/) && RLENGTH == 16) {
+                out = out "xxxxxxxxxxxxxxxx"
+                str = substr(str, 17)
+            }
+        }
+        return out str
+    }
     function mask_macs(str) {
+        str = mask_eui64(str)
         str = mask_sep_macs(str, mac_re, ":")
         str = mask_sep_macs(str, mac_us_re, "_")
         str = mask_sep_macs(str, mac_hy_re, "-")

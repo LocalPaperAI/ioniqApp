@@ -189,6 +189,48 @@ safe_bind_qml() {
     fi
 }
 
+# Put a finished directory in the place of another: complete on the flash first, so a power cut leaves the
+# old one, the new one, or none (then it is generated again), never a half-copied QML file.
+replace_dir() { # <source> <target>
+    rm -rf "$2.new" 2>/dev/null
+    if mkdir -p "$2.new" 2>> "$LOG" && cp -rf "$1"/* "$2.new/" 2>> "$LOG" && sync; then
+        rm -rf "$2" && mv "$2.new" "$2" 2>> "$LOG" && return 0
+    fi
+    rm -rf "$2.new" 2>/dev/null
+    return 1
+}
+
+# boot_attempts counts boots in which AppHomeScreen has not stayed up for 35 s. That is also every short
+# drive (ignition off before that), so 2 of them must not switch the tiles off for good: a stock boot that
+# stays up allows one more try, up to 3 times (boot_retries) until a boot with the tiles is good again.
+boot_guard_allows() {
+    attempts=$(cat "$ATTEMPTS_FILE" 2>/dev/null || echo 0)
+    case "$attempts" in ''|*[!0-9]*) attempts=0 ;; esac
+    retries=$(cat "$RETRIES_FILE" 2>/dev/null || echo 0)
+    case "$retries" in ''|*[!0-9]*) retries=0 ;; esac
+    if [ "$attempts" -eq 0 ]; then rm -f "$RETRIES_FILE" 2>/dev/null; retries=0; fi
+    [ "$attempts" -lt 2 ]
+}
+boot_guard_set() { # <file> <number>
+    printf '%s\n' "$2" > "$1.tmp" 2>/dev/null && chmod 644 "$1.tmp" 2>/dev/null
+    chsmack -a "_" "$1.tmp" 2>/dev/null || true
+    mv -f "$1.tmp" "$1" 2>/dev/null || log "WARN: could not write $1"
+}
+# In the background, 35 s after the start of the Home screen: $1 = tiles (they were bound) or stock
+boot_guard_settle() {
+    sleep "${GUARD_WAIT:-35}"
+    pidof AppHomeScreen >/dev/null 2>&1 || return 0
+    if [ "$1" = tiles ]; then
+        boot_guard_set "$ATTEMPTS_FILE" 0
+        rm -f "$RETRIES_FILE" 2>/dev/null
+    elif [ "$retries" -lt 3 ]; then
+        boot_guard_set "$RETRIES_FILE" "$((retries + 1))"
+        boot_guard_set "$ATTEMPTS_FILE" 1
+        log "SELF-HEAL: Home screen is up, the next boot tries the tiles again ($((retries + 1))/3)"
+    fi
+    sync 2>/dev/null || true
+}
+
 do_bind_confirm() {
     for _t in $THEMES; do
         set_theme_paths "$_t" || continue
@@ -440,13 +482,15 @@ do_start() {
             _sbar_dir=""; [ -d "$TH_SBAR_DIR" ] && _sbar_dir="$TH_SBAR_DIR"
             _ptmp="/tmp/ioniqapp-qmlpatch.$_t.$$"
             if "$BASE/bin/ioniq-qmlpatch" "$TH_HOME_DIR" "$_ptmp" "$_stby_dir" "$_sbar_dir" >> "$LOG" 2>&1; then
-                mkdir -p "$TH_QML_DIR" 2>/dev/null || true
-                chmod 755 "$TH_QML_DIR" 2>/dev/null || true
-                cp -f "$_ptmp"/* "$TH_QML_DIR/" 2>> "$LOG" || true
-                [ -z "$ADDONS_NOW" ] || echo "ADDONS_SHA=$ADDONS_NOW" >> "$META"
-                chmod 644 "$TH_QML_DIR"/* 2>/dev/null || true
-                label_floor "$BASE/qml" "$TH_QML_DIR" "$TH_QML_DIR"/* || true
-                log "[$_t] on-car QML patch generated/refreshed cleanly"
+                [ -z "$ADDONS_NOW" ] || echo "ADDONS_SHA=$ADDONS_NOW" >> "$_ptmp/${META##*/}"
+                if replace_dir "$_ptmp" "$TH_QML_DIR"; then
+                    chmod 755 "$TH_QML_DIR" 2>/dev/null || true
+                    chmod 644 "$TH_QML_DIR"/* 2>/dev/null || true
+                    label_floor "$BASE/qml" "$TH_QML_DIR" "$TH_QML_DIR"/* || true
+                    log "[$_t] on-car QML patch generated/refreshed cleanly"
+                else
+                    log "ERROR [$_t]: could not store the patched QML (is /rw_data full?)"
+                fi
             else
                 log "WARN [$_t]: on-car QML patch failed (incompatible firmware anchors) - keeping stock UI for $_t"
             fi
@@ -460,15 +504,12 @@ do_start() {
 
     # Self-heal boot_attempts guard: if >= 2 consecutive boots failed to keep AppHomeScreen alive,
     # skip QML bind-mounts so the unit boots cleanly to stock UI (daemons still start for recovery).
-    ATTEMPTS_FILE="$BASE/boot_attempts"
-    attempts=$(cat "$ATTEMPTS_FILE" 2>/dev/null || echo 0)
-    case "$attempts" in ''|*[!0-9]*) attempts=0 ;; esac
-    if [ "$attempts" -ge 2 ]; then
+    ATTEMPTS_FILE="$BASE/boot_attempts"; RETRIES_FILE="$BASE/boot_retries"
+    if ! boot_guard_allows; then
         log "SELF-HEAL: boot_attempts=$attempts (>= 2) - skipping QML bind-mounts (stock UI preserved)"
+        ( trap '' HUP; boot_guard_settle stock ) </dev/null >/dev/null 2>&1 &
     else
-        printf '%s\n' "$((attempts + 1))" > "$ATTEMPTS_FILE" 2>/dev/null || true
-        chmod 644 "$ATTEMPTS_FILE" 2>/dev/null || true
-        label_floor "$ATTEMPTS_FILE" || true
+        boot_guard_set "$ATTEMPTS_FILE" "$((attempts + 1))"
         sync 2>/dev/null || true
 
         # Bind Home Grid QML across all present themes (eco3.0, new2.0, genesis)
@@ -524,11 +565,7 @@ do_start() {
         fi
 
         # Clear boot_attempts to 0 once AppHomeScreen stays alive for >35s
-        if command -v setsid >/dev/null 2>&1; then
-            setsid /bin/sh -c 'sleep 35; if pidof AppHomeScreen >/dev/null 2>&1; then printf "0\n" > "$1" 2>/dev/null && chsmack -a "_" "$1" 2>/dev/null || true; fi' _ "$ATTEMPTS_FILE" </dev/null >/dev/null 2>&1 &
-        else
-            ( sleep 35; if pidof AppHomeScreen >/dev/null 2>&1; then printf "0\n" > "$ATTEMPTS_FILE" 2>/dev/null && chsmack -a "_" "$ATTEMPTS_FILE" 2>/dev/null || true; fi ) </dev/null >/dev/null 2>&1 &
-        fi
+        ( trap '' HUP; boot_guard_settle tiles ) </dev/null >/dev/null 2>&1 &
     fi
 
     run_addons start

@@ -436,7 +436,7 @@ if [ "$DO_DEPLOY" = "1" ]; then
     [ -x /rw_data/ioniqapp/bin/ioniqapp-boot.sh ] && /bin/sh /rw_data/ioniqapp/bin/ioniqapp-boot.sh stop 2>/dev/null || true
 
     mkdir -p /rw_data/ioniqapp/bin /rw_data/ioniqapp/ui /rw_data/ioniqapp/qml /rw_data/ioniqapp/home
-    rm -rf /rw_data/ioniqapp/omp /rw_data/ioniqapp/bin/omp /rw_data/ioniqapp/qml/* 2>/dev/null || true
+    rm -rf /rw_data/ioniqapp/omp /rw_data/ioniqapp/bin/omp /rw_data/ioniqapp/qml.new 2>/dev/null || true
 
     # Atomic binary copy (avoids ETXTBSY even if an old binary inode is still mapped)
     COPY_OK=1
@@ -449,7 +449,14 @@ if [ "$DO_DEPLOY" = "1" ]; then
         fi
     done
     cp -f "$usb_root/ioniqapp/ui/"* /rw_data/ioniqapp/ui/ || COPY_OK=0
-    cp -rf "$QML_TMP/"* /rw_data/ioniqapp/qml/ || COPY_OK=0
+    # The patched Home screen: complete on the flash before it replaces the old one. A power cut must not leave
+    # a half-copied QML file, which the next boot would show in place of the Home screen.
+    if mkdir -p /rw_data/ioniqapp/qml.new && cp -rf "$QML_TMP/"* /rw_data/ioniqapp/qml.new/ && sync; then
+        rm -rf /rw_data/ioniqapp/qml && mv /rw_data/ioniqapp/qml.new /rw_data/ioniqapp/qml || COPY_OK=0
+    else
+        rm -rf /rw_data/ioniqapp/qml.new 2>/dev/null
+        COPY_OK=0
+    fi
     # Add-ons on the stick (docs/ADDONS.md). One that is damaged or incomplete is left out; the rest still installs.
     for _a in "$usb_root/ioniqapp/addons/"*/; do
         [ -f "${_a}addon.conf" ] || continue
@@ -467,12 +474,14 @@ if [ "$DO_DEPLOY" = "1" ]; then
     rm -rf "$QML_TMP" 2>/dev/null || true
     if [ "$COPY_OK" != "1" ]; then
         log "ERROR: file copy failed - keeping marker intact"
+        [ "$WAS_INSTALLED" = "1" ] && /bin/sh /rw_data/ioniqapp/bin/ioniqapp-boot.sh start 2>/dev/null || true
         exit 1
     fi
 
     chmod 755 /rw_data/ioniqapp/bin/* /rw_data/ioniqapp/qml/* 2>/dev/null || true
     chmod 644 /rw_data/ioniqapp/ui/* /rw_data/ioniqapp/qml/*/* 2>/dev/null || true
     printf '0\n' > /rw_data/ioniqapp/boot_attempts 2>/dev/null || true
+    rm -f /rw_data/ioniqapp/boot_retries 2>/dev/null || true
     chmod 644 /rw_data/ioniqapp/boot_attempts 2>/dev/null || true
     if command -v chsmack >/dev/null 2>&1; then
         for _p in /rw_data/ioniqapp /rw_data/ioniqapp/bin /rw_data/ioniqapp/ui /rw_data/ioniqapp/qml /rw_data/ioniqapp/home /rw_data/ioniqapp/boot_attempts /rw_data/ioniqapp/bin/* /rw_data/ioniqapp/ui/* /rw_data/ioniqapp/qml/* /rw_data/ioniqapp/qml/*/*; do

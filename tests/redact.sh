@@ -29,6 +29,8 @@ vin KM8ABCDEFGH123456 U5YABCDEFGH123456
 12:43:39  MARK sync_on KM8ABCDEFGH123456 $PSK
 addr=0x7f1234567890 bt_mac=280feb123456 Device ID is 0x280feb123456
 RemBdAddr: a1b2c3d4e5f6 bd_addr=0x112233445566 BD_ADDRESS = AABBCCDDEEFF
+inet6 fe80::2a0f:ebff:fe12:3456/64 scope link
+  1: 000080FE00000000FFEB0F2A563412FE:1B58 000080FE00000000FFEB0F2A563412FE:C001 01
 ap_vendor_elements=6b03000a01dd2200a040000200210606280feb1234560706a1b2c3d4e5f6
 fw=CE_E.EUR.S5W_L.001.001.260128 ref=123e4567-e89b-12d3-a456-426614174000
 LOG
@@ -51,5 +53,7 @@ grep -q 'addr=0x7f1234567890 ' "$tmp/out"
 grep -q 'bt_mac=280febxxxx56 ' "$tmp/out"
 grep -q 'Device ID is 0x280febxxxx56' "$tmp/out"
 grep -q 'RemBdAddr: a1b2c3xxxxf6 bd_addr=0x112233xxxx66 BD_ADDRESS = AABBCCxxxxFF' "$tmp/out"
+grep -q 'inet6 fe80::2a0f:ebff:fexx:xxxx/64 scope link' "$tmp/out"
+grep -q '  1: 000080FE00000000xxxxxxxxxxxxxxxx:1B58 000080FE00000000xxxxxxxxxxxxxxxx:C001 01' "$tmp/out"
 grep -q 'fw=CE_E.EUR.S5W_L.001.001.260128 ref=123e4567-e89b-12d3-a456-426614174000' "$tmp/out"
 echo "redact: ok"

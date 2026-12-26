@@ -143,12 +143,17 @@ stage_custom_to_tmpfs() {
 }
 
 do_restore() {
-    save_state "stock"
-    rm -f "$TMPFS_MP4" "$ALT_TMPFS_MP4" 2>/dev/null || true
     if [ "${IONIQAPP_MOCK:-0}" != "1" ]; then
         unmount_all "$BOOT_TARGET"
+        if is_mounted "$BOOT_TARGET"; then
+            log_bl "ERROR: could not unmount $BOOT_TARGET - the custom animation stays"
+            echo "err:unmount_failed"
+            return 1
+        fi
         restore_tmp_ani
     fi
+    save_state "stock"
+    rm -f "$TMPFS_MP4" "$ALT_TMPFS_MP4" 2>/dev/null || true
     log_bl "restored stock boot animation ($BOOT_TARGET)"
     echo "ok:stock"
 }
@@ -159,7 +164,7 @@ do_apply() {
     valid_preset "$_preset" || { echo "err:invalid_preset"; return 1; }
     if [ "$_preset" = "stock" ] || [ "$_preset" = "hyundaiENew" ]; then
         do_restore
-        return 0
+        return
     fi
 
     if [ "$_preset" = "usb" ]; then
@@ -215,7 +220,9 @@ do_apply() {
         rm -f "$TMPFS_MP4" "$ALT_TMPFS_MP4" 2>/dev/null || true
     fi
     if ! mount --bind "$SRC_MP4" "$BOOT_TARGET" 2>>"$LOG"; then
-        log_bl "ERROR: mount --bind $SRC_MP4 -> $BOOT_TARGET failed"
+        log_bl "ERROR: mount --bind $SRC_MP4 -> $BOOT_TARGET failed - the stock animation plays"
+        # the old one is unmounted already: the app must show what is there (at boot the choice stays, for the next)
+        [ "$_is_boot" = "1" ] || save_state "stock"
         echo "err:mount_failed"
         return 1
     fi

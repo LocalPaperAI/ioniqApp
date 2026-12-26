@@ -266,14 +266,24 @@ emit_saved_json() {
     ' "$SAVED_FILE" 2>/dev/null || printf '{"ok":true,"networks":[]}\n'
 }
 
-# Change one key in settings.conf and keep the others
+# Change one key in settings.conf and keep the others. The new file is complete before it takes the place of
+# the old one: a power cut or a full /rw_data leaves the old settings.
 save_setting() {
     mkdir -p "$BASE" 2>/dev/null || true
     _others=$(grep -v "^$1=" "$SETTINGS_FILE" 2>/dev/null)
-    { printf '%s=%s\n' "$1" "$2"; [ -z "$_others" ] || printf '%s\n' "$_others"; } > "$SETTINGS_FILE"
-    chmod 644 "$SETTINGS_FILE" 2>/dev/null || true
-    chsmack -a '_' "$SETTINGS_FILE" 2>/dev/null || true
+    _new="$SETTINGS_FILE.tmp.$$"
+    if { printf '%s=%s\n' "$1" "$2" && { [ -z "$_others" ] || printf '%s\n' "$_others"; }; } > "$_new" 2>/dev/null; then
+        chmod 644 "$_new" 2>/dev/null || true
+        chsmack -a '_' "$_new" 2>/dev/null || true
+        sync 2>/dev/null || true
+        mv -f "$_new" "$SETTINGS_FILE" 2>/dev/null && return 0
+    fi
+    rm -f "$_new" 2>/dev/null
+    log "ERROR: could not save $1 in $SETTINGS_FILE (is /rw_data full?)"
+    return 1
 }
+# The app shows its own translated "Operation failed" when there is no message.
+save_failed() { printf '{"ok":false,"error":"save_failed"}\n'; }
 
 cmd_set_lang() {
     l=${IQ_LANG:-en}
@@ -281,7 +291,7 @@ cmd_set_lang() {
         printf '{"ok":false,"error":"invalid_lang","message":"Unsupported language."}\n'
         return
     }
-    save_setting LANG "$l"
+    save_setting LANG "$l" || { save_failed; return; }
     if [ -d /rw_data/om/iap2 ]; then
         printf '%s\n' "$l" > /rw_data/om/iap2/lang.conf 2>/dev/null || true
         chmod 644 /rw_data/om/iap2/lang.conf 2>/dev/null || true
@@ -298,7 +308,7 @@ cmd_set_vehicle() {
         auto|ev|other) ;;
         *) printf '{"ok":false,"error":"invalid_vehicle","message":"Invalid vehicle type."}\n'; return ;;
     esac
-    save_setting VEHICLE "$_v"
+    save_setting VEHICLE "$_v" || { save_failed; return; }
     detect_vehicle
     if [ "$VEHICLE_EV" = "false" ]; then
         _h_pc=$(helper_path ioniq-precond.sh)
@@ -1949,7 +1959,11 @@ cmd_carplay_ev() {
 cmd_precond_start() {
     require_ev || return
     _h=$(helper_path ioniq-precond.sh)
-    res=$(/bin/sh "$_h" start 2>/dev/null || echo "err")
+    res=$(/bin/sh "$_h" start 2>/dev/null) || {
+        log "precond start failed: $res"
+        printf '{"ok":false,"error":"precond_failed","state":"%s"}\n' "$(jesc "$res")"
+        return
+    }
     printf '{"ok":true,"running":true,"state":"%s","message":"%s"}\n' "$(jesc "$res")" "$(msg precond_requested_eta)"
 }
 
