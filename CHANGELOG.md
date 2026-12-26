@@ -4,6 +4,26 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.29] — 2026-12-26 — Polish (`Polski`) Language Support & Faster Multi-Core Log Export (`#32`, `#33`)
+
+- **Polish (`Polski`) language support (`#32`, contributed by `@Adrixop95`):**
+  - **IONIQ Control**, the **Live EV Split-Screen Dashboard**, the on-screen touch keyboard, and native Hyundai system pop-ups can now be switched instantly to **Polski** (`Settings → Language`, persisted across reboots and automatically shared with `addioCable` CarPlay's **Vehicle / Car Page** and **Car Notices**).
+  - The Settings language selector automatically switches to a clean 3-column grid now that 7 languages (`English`, `Italiano`, `Français`, `Deutsch`, `Svenska`, `Türkçe`, `Polski`) are available, so every language stays visible on screen without scrolling.
+- **Faster "Export All to USB" diagnostic exports (`#33`, contributed by `@Adrixop95`):**
+  - **Multi-core privacy filtering:** Log files are now privacy-redacted in parallel across available CPU cores while always leaving one core free for wireless CarPlay / Android Auto audio and video.
+  - **Fast-path for repetitive CarPlay telemetry lines:** High-volume `iAP2 <- 0x5200` status lines skip redundant regex passes after checking for literal Wi-Fi passwords, cutting export time substantially on long drives while producing byte-identical redacted output.
+
+<details>
+<summary>Technical details</summary>
+
+- `ui/lang_pl.js`, `backend/lang_pl.txt`, `ui/I18n.js`, `ui/IoniqControlApp.qml`, `README.md` (`#32`):
+  - Adds `618` Polish UI strings and `131` Polish backend/D-Bus toast strings (`i18n OK: de, en, fr, it, pl, sv, tr` via `scripts/check_i18n.py`), registers `pl` (`Polski`) in `I18n.js`, and adapts `langGrid` in `IoniqControlApp.qml` to `columns: I18n.languages.length > 6 ? 3 : 2` with per-column divider margins.
+- `backend/collect_logs.sh`, `tests/logs-export.sh` (`#33`):
+  - Adds `redact_bg` / `redact_wait` bounded to `min(max(cpus - 1, 1), 3)` workers (overridable via `COLLECT_JOBS`), preserves deterministic overwrite order via `[ ! -e "$2" ] || redact_wait` when `/tmp/ioniqapp.log` and `$RW_IQ/logs/ioniqapp.log` share a basename, terminates background jobs in the `EXIT` trap, fast-paths secret-free `iAP2 <- 0xXXXX (N bytes)` lines in `redact_stream()`, and verifies 1-job vs 3-job byte-for-byte archive equivalence in `tests/logs-export.sh`.
+</details>
+
+---
+
 ## [v2.8.28] — 2026-12-26 — Safer USB Bug-Report Exports on Slow USB Sticks & CarPlay Beacon IE Redaction (`#31`)
 
 - **Prevents slow USB sticks from producing an empty `ioniqApp-bugreport.txt` or overwriting a valid report if an export times out (`#31`, contributed by `@Adrixop95`):**
