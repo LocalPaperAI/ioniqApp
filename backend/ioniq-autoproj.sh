@@ -12,7 +12,7 @@
 #     entire ignition cycle.
 #   - Zero background processes when disabled.
 #
-# Usage: ioniq-autoproj.sh {on|off|state|watcher_state|watch|restart|stop}
+# Usage: ioniq-autoproj.sh {on|off|state|watcher_state|watch|trip_once|restart|stop}
 set -u
 
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
@@ -20,6 +20,12 @@ export PATH
 
 BASE=${IONIQAPP_BASE:-/rw_data/ioniqapp}
 RUNDIR=${IONIQAPP_RUNDIR:-/run/ioniqapp}
+IAP2_STATE=${IONIQAPP_IAP2_STATE:-/run/iap2bt/state}
+AA_ACTIVE=${IONIQAPP_AA_ACTIVE:-/run/iap2bt/aa.active}
+TCP_PROC=${IONIQAPP_TCP_PROC:-/proc/net/tcp /proc/net/tcp6}
+POLL_SLEEP=${IONIQ_AUTOPROJ_POLL_SLEEP:-1.5}
+SETTLE_SLEEP=${IONIQ_AUTOPROJ_SETTLE_SLEEP:-1}
+MAX_STEPS=${IONIQ_AUTOPROJ_MAX_STEPS:-60}
 LOGDIR="$BASE/logs"
 mkdir -p "$LOGDIR" "$RUNDIR" 2>/dev/null || { LOGDIR=/tmp; RUNDIR=/tmp; }
 
@@ -33,7 +39,10 @@ smack_open() {
 smack_open "$RUNDIR"
 
 log_ap() {
-    _sz=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ' || echo 0)
+    _sz=0
+    if [ -f "$LOG" ]; then
+        _sz=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ' || echo 0)
+    fi
     case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
     if [ "$_sz" -gt 65536 ]; then
         tail -n 250 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG" 2>/dev/null || true
@@ -58,6 +67,10 @@ is_running() {
 }
 
 load_session_bus() {
+    if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+        export DBUS_SESSION_BUS_ADDRESS
+        return 0
+    fi
     if [ -f /tmp/session_appmgr.env ]; then
         . /tmp/session_appmgr.env 2>/dev/null || true
     fi
@@ -69,11 +82,20 @@ load_session_bus() {
     return 0
 }
 
+sleep_poll() {
+    sleep "$POLL_SLEEP" 2>/dev/null || sleep 2
+}
+
+sleep_settle() {
+    sleep "$SETTLE_SLEEP" 2>/dev/null || sleep 1
+}
+
 ask_appmgr_i32() {
     _member=$1
+    shift
     _out=$(dbus-send --session --print-reply --reply-timeout=1500 \
         --dest=com.lge.hyundai.avn.appmanager /Information \
-        "com.lge.avn.appmanager.info.$_member" 2>/dev/null | tail -n 1 | tr -s ' ')
+        "com.lge.avn.appmanager.info.$_member" "$@" 2>/dev/null | tail -n 1 | tr -s ' ')
     case "$_out" in
         *"int32 "*)
             printf '%s\n' "${_out##*int32 }" | awk '{print $1}'
@@ -81,6 +103,23 @@ ask_appmgr_i32() {
             ;;
     esac
     return 1
+}
+
+cp_session_ready() {
+    _cp_en=$(ask_appmgr_i32 ask_carplay_play_enable_status || echo 0)
+    [ "$_cp_en" = "1" ] || return 1
+    # When wireless iap2bt is active, wait until startSession (tunnel_start / tunnel_*) has completed
+    # so we never switch to APP_CARPLAY (110) mid-RTSP SETUP before the video/session pipeline is live.
+    # Wired USB CarPlay leaves iap2bt in waiting_for_phone / listen_ok / receiver_info_ok (or absent).
+    if [ -r "$IAP2_STATE" ]; then
+        _st=$(head -n 1 "$IAP2_STATE" 2>/dev/null | tr -d '\r\n ')
+        case "$_st" in
+            session_start*|session_resync*|spp_connected*|bt_data*|identified*|authenticated*|subscribed*|wifi_config_sent*|carplay_start_sent*|setup_teardown*)
+                return 1
+                ;;
+        esac
+    fi
+    return 0
 }
 
 first_wl() {
@@ -93,30 +132,33 @@ first_wl() {
 aa_session_ready() {
     _aa_en=$(ask_appmgr_i32 ask_android_auto_play_enable_status || echo 0)
     _aa_tcp=0
-    grep -qiE '^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-Fa-f]+:14A8[[:space:]]+[0-9A-Fa-f:]+[[:space:]]+01[[:space:]]' /proc/net/tcp /proc/net/tcp6 2>/dev/null && _aa_tcp=1
+    # shellcheck disable=SC2086
+    grep -qiE '^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-Fa-f]+:14A8[[:space:]]+[0-9A-Fa-f:]+[[:space:]]+01[[:space:]]' $TCP_PROC 2>/dev/null && _aa_tcp=1
     if [ "$_aa_en" = "1" ]; then
         _aa_ok=1
-    elif [ -f /run/iap2bt/aa.active ] && [ "$_aa_tcp" = "1" ]; then
+    elif [ -f "$AA_ACTIVE" ] && [ "$_aa_tcp" = "1" ]; then
         _aa_ok=1
     else
         _aa_ok=0
     fi
     # Zero-ioctl check for Wireless AA: require an established :5288 TCP socket (never issue wl/iw ioctls on wlan0)
-    if [ "$_aa_ok" = "1" ] && [ -f /run/iap2bt/aa.active ] && [ "$_aa_tcp" != "1" ]; then
+    if [ "$_aa_ok" = "1" ] && [ -f "$AA_ACTIVE" ] && [ "$_aa_tcp" != "1" ]; then
         _aa_ok=0
     fi
     [ "$_aa_ok" = "1" ]
 }
 
-# Polls up to ~75s after boot / ignition wake to auto-foreground projection once on APP_HOME (11).
+# Polls up to ~90s after boot / ignition wake to auto-foreground projection once on APP_HOME (11).
+# Note: ApplicationManager's com.lge.avn.appmanager.info.ask_drawing_application and
+# ask_appmanager_application take mandatory in-arg `int32:1` (front display plane = 1).
 auto_foreground_for_trip() {
     _why=$1
     _step=0
     _saw_home=0
-    while [ "$_step" -lt 50 ] && is_enabled; do
+    while [ "$_step" -lt "$MAX_STEPS" ] && is_enabled; do
         _step=$((_step + 1))
         if ! load_session_bus; then
-            sleep 1.5 2>/dev/null || sleep 2
+            sleep_poll
             continue
         fi
         _ign=$(ask_appmgr_i32 ask_ign_status || echo 1)
@@ -124,11 +166,11 @@ auto_foreground_for_trip() {
             log_ap "[$_why] ign_status=0 -> aborting trip auto-open"
             return 1
         fi
-        _draw=$(ask_appmgr_i32 ask_drawing_application || ask_appmgr_i32 ask_appmanager_application || echo "")
+        _draw=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo "")
         case "$_draw" in
             ""|0|10)
                 # Still booting or on Safety Disclaimer (APP_STANDBY = 10) -> keep waiting
-                sleep 1.5 2>/dev/null || sleep 2
+                sleep_poll
                 continue
                 ;;
             110|111)
@@ -143,16 +185,15 @@ auto_foreground_for_trip() {
                     log_ap "[$_why] driver is on app $_draw (!= 11 Home) -> standing down for this trip"
                     return 0
                 fi
-                sleep 1.5 2>/dev/null || sleep 2
+                sleep_poll
                 continue
                 ;;
         esac
 
         # Drawing app is APP_HOME (11): check CarPlay (110) then Android Auto (111)
-        _cp_en=$(ask_appmgr_i32 ask_carplay_play_enable_status || echo 0)
-        if [ "$_cp_en" = "1" ]; then
-            sleep 1
-            _draw2=$(ask_appmgr_i32 ask_drawing_application || echo 11)
+        if cp_session_ready; then
+            sleep_settle
+            _draw2=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo 11)
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before CarPlay switch -> skipped"; return 0; }
             dbus-send --session --print-reply --reply-timeout=2500 \
                 --dest=com.lge.hyundai.avn.appmanager /transition \
@@ -163,8 +204,8 @@ auto_foreground_for_trip() {
         fi
 
         if aa_session_ready; then
-            sleep 1
-            _draw2=$(ask_appmgr_i32 ask_drawing_application || echo 11)
+            sleep_settle
+            _draw2=$(ask_appmgr_i32 ask_drawing_application int32:1 || ask_appmgr_i32 ask_appmanager_application int32:1 || echo 11)
             [ "$_draw2" = "11" ] || { log_ap "[$_why] left Home ($_draw2) before Android Auto switch -> skipped"; return 0; }
             dbus-send --session --print-reply --reply-timeout=2500 \
                 --dest=com.lge.hyundai.avn.appmanager /transition \
@@ -174,7 +215,7 @@ auto_foreground_for_trip() {
             return 0
         fi
 
-        sleep 1.5 2>/dev/null || sleep 2
+        sleep_poll
     done
     log_ap "[$_why] no projection connected within window -> stayed on Home"
     return 0
@@ -232,6 +273,10 @@ case "${1:-state}" in
     stop)
         stop_watcher
         ;;
+    trip_once)
+        is_enabled || exit 0
+        auto_foreground_for_trip "${2:-test}"
+        ;;
     watch)
         is_enabled || exit 0
         is_running && exit 0
@@ -272,7 +317,7 @@ case "${1:-state}" in
         log_ap "watcher stopped"
         ;;
     *)
-        echo "Usage: $0 {on|off|state|watcher_state|watch|restart|stop}" >&2
+        echo "Usage: $0 {on|off|state|watcher_state|watch|trip_once|restart|stop}" >&2
         exit 2
         ;;
 esac

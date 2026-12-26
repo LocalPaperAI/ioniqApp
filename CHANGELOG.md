@@ -4,6 +4,26 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.23] — 2026-12-26 — Fix Auto-Open CarPlay / Android Auto on Boot & Ignition Wake (`addioCable#76`)
+
+- **Fixes "Auto-Open CarPlay / Android Auto" staying on the Home Screen after head-unit boot (`addioCable#76`, reported with logs by `@laserranger3000`):**
+  - On Gen5W_L firmware (`260128` / `260820`), querying which screen is currently visible on the infotainment display requires passing the front-display plane (`1`) to `ApplicationManager`. Without that argument, the watcher never saw that the head unit had reached the Home Screen and stood down without opening CarPlay or Android Auto even after wireless projection connected.
+  - The watcher now queries the front display plane properly, waits until a wireless CarPlay session has completed its initial stream startup (`startSession` / `tunnel_start`) so it never switches prematurely onto a blank screen mid-handshake, and continues standing down immediately if you have already opened Radio, Media, Map, Setup, or any other screen yourself.
+- **Includes CarPlay Ultra keepalive & backoff markers in 1-step USB diagnostic bundles:**
+  - `collect_logs.sh` now captures `cpaac-ultra.log`, `cpaac.ultra.backoff`, `cpaac.split`, and `/run/iap2bt/state` when `addioCable` is installed alongside **IONIQ Tools**.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-autoproj.sh`, `tests/autoproj.sh`, `.github/workflows/release.yml`:
+  - `ask_appmgr_i32()` now forwards method arguments (`"$@"`) to `dbus-send`, and all calls to `com.lge.avn.appmanager.info.ask_drawing_application` and `ask_appmanager_application` pass `int32:1` (verified against `/app/bin/ApplicationManager`'s embedded QtDBus XML introspection `<arg direction="in" type="i" name="plane"/>`, where zero-arg calls fail with `org.freedesktop.DBus.Error.UnknownMethod`).
+  - Adds `cp_session_ready()`, gating wireless CarPlay foreground transition (`com.lge.avn.appmanager.screentransition.request int32:304 int32:110 int32:41 int32:1 int32:0`) while `/run/iap2bt/state` indicates an in-flight Bluetooth/RTSP `SETUP` stage prior to `tunnel_start` (leaving wired USB CarPlay `waiting_for_phone` / no `iap2bt` immediate), and widens `MAX_STEPS` from `50` (`~75 s`) to `60` (`~90 s`).
+  - Adds `tests/autoproj.sh` with a strict QtDBus signature mock covering `int32:1` plane enforcement, `APP_STANDBY (10)` → `APP_HOME (11)` → `tunnel_start` CarPlay transition, `ask_appmanager_application` fallback, non-Home stand-down invariant, and Wireless Android Auto `:5288` (`:14A8`) socket verification.
+- `backend/collect_logs.sh`: Collects `/run/iap2bt/cpaac.ultra.log` (`cpaac-ultra.log`) and records `/run/iap2bt/{cpaac.ultra.backoff,cpaac.ultra.split_force,cpaac.split,state}` in `01-summary.txt`.
+</details>
+
+---
+
 ## [v2.8.22] — 2026-12-26 — Explicit `AUTO OFF + A/C OFF` & Live `0x382` CAN Readback for Hot-Weather Summer Vent-Only (`#24`), plus CarPlay `Ultra` Pre-Flight Checks & Setup Dialog (`addioCable#74`)
 
 - **Explicitly exits `AUTO` mode (`0x049F d4=0x3F`) and verifies live `A/C` status on CAN (`0x382`) during Summer Vent-Only — including `27 – 35+ °C` summer days (`#24`, feedback from `@MMMZZZZ`):**

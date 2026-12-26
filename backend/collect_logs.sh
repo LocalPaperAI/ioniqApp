@@ -542,8 +542,8 @@ redact_file() {
     if [ -d "$RW_OM/iap2" ] || [ -d "$RUN_OM" ]; then
         echo "-- Coexisting CarPlay Ultra / Dock / Corners State --"
         ls -la "$RW_OM/iap2/vs_listen" "$RW_OM/iap2/vs_classic" "$RW_OM/iap2/vs_apps" "$RW_OM/iap2/vs_ultra" "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" \
-               "$RUN_OM/cpaac.ultra" "$RUN_OM/cpaac.apps" "$RUN_OM/cpaac.vspi" "$RUN_OM/cpaac.dock" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.rhd" "$RUN_OM/vs-cmd" /tmp/CANService 2>&1 || true
-        for _vf in "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/vs_kept" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.rhd" "$RUN_OM/cpaac.ids" "$RUN_OM/vs-climate"; do
+               "$RUN_OM/cpaac.ultra" "$RUN_OM/cpaac.ultra.backoff" "$RUN_OM/cpaac.ultra.split_force" "$RUN_OM/cpaac.split" "$RUN_OM/cpaac.apps" "$RUN_OM/cpaac.vspi" "$RUN_OM/cpaac.dock" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.rhd" "$RUN_OM/state" "$RUN_OM/vs-cmd" /tmp/CANService 2>&1 || true
+        for _vf in "$RW_OM/iap2/vs_cmd" "$RW_OM/iap2/vs_seats" "$RW_OM/iap2/vs_kept" "$RW_OM/iap2/dock.conf" "$RW_OM/iap2/corners.conf" "$RUN_OM/cpaac.corners" "$RUN_OM/cpaac.rhd" "$RUN_OM/cpaac.split" "$RUN_OM/state" "$RUN_OM/cpaac.ids" "$RUN_OM/vs-climate"; do
             [ -f "$_vf" ] && printf '%s=%s\n' "$_vf" "$(tr '\n' ' ' < "$_vf" 2>/dev/null)"
         done
     fi
@@ -646,6 +646,7 @@ fi
 redact_file "$RW_OM/iap2-bridge-boot.log" "$STAGE/logs/iap2-bridge-boot.log" 131072
 redact_file "$RW_OM/iap2bt.log" "$STAGE/logs/iap2bt.log" 196608
 redact_file "$RUN_OM/cpaac.log" "$STAGE/logs/cpaac-run.log" 131072
+redact_file "$RUN_OM/cpaac.ultra.log" "$STAGE/logs/cpaac-ultra.log" 65536
 redact_file "$RUN_OM/iap2vs.log" "$STAGE/logs/iap2vs.log" 131072
 redact_file "$RUN_OM/hud-shim.log" "$STAGE/logs/hud-shim.log" 131072
 
@@ -737,6 +738,7 @@ EOF
     append_section "iap2-bridge-boot.log (coexisting CarPlay)" "$STAGE/logs/iap2-bridge-boot.log" 24576
     append_section "iap2bt.log (coexisting CarPlay tail)" "$STAGE/logs/iap2bt.log" 32768
     append_section "cpaac-run.log (coexisting AppProjection shim)" "$STAGE/logs/cpaac-run.log" 24576
+    append_section "cpaac-ultra.log (coexisting CarPlay Ultra keepalive)" "$STAGE/logs/cpaac-ultra.log" 16384
     append_section "iap2vs.log (coexisting CarPlay Ultra)" "$STAGE/logs/iap2vs.log" 24576
     append_section "dlt-ioniqapp-hmi.txt" "$STAGE/logs/dlt-ioniqapp-hmi.txt" 49152
     append_section "dlt-can-precond.txt" "$STAGE/logs/dlt-can-precond.txt" 24576

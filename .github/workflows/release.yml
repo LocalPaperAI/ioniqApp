@@ -32,10 +32,12 @@ jobs:
                 backend/ioniq-canlog.sh backend/ioniq-ota.sh backend/ioniq-popup.sh \
                 backend/ioniq-precond.sh backend/ioniq-rclimate.sh backend/ioniq-sli.sh backend/ioniq-autoheat.sh \
                 backend/ioniq-starkey.sh backend/ioniq-vehicle.sh \
+                backend/ioniq-autoproj.sh backend/ioniq-fastboot.sh backend/ioniq-evpanel.sh \
                 systemd/ioniqapp-boot.sh deploy/payload.sh
           bash -n install.sh uninstall.sh scripts/make-release.sh deploy/make_usb.sh deploy/install_ssh.sh
           sh tests/redact.sh
           sh tests/rclimate.sh
+          sh tests/autoproj.sh
           make release
           ./build/ioniq-autoheat --selftest
           ./scripts/make-release.sh --zips-dir dist/zips
