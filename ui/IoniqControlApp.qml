@@ -7253,10 +7253,12 @@ Rectangle {
                     MouseArea { id: langHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("lang") }
                 }
 
-                // Languages (I18n.languages) in two columns; fits 6 entries without scrolling, scrolls beyond 6
+                // Languages (I18n.languages) in two columns, or three for more than 6; fits 9 entries, scrolls beyond
                 GridView {
+                    id: langGrid
+                    property int columns: I18n.languages.length > 6 ? 3 : 2
                     width: parent.width; height: 216
-                    cellWidth: width / 2; cellHeight: 72
+                    cellWidth: Math.floor(width / columns); cellHeight: 72
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
                     interactive: contentHeight > height
@@ -7264,7 +7266,8 @@ Rectangle {
                     delegate: Rectangle {
                         id: langRow
                         width: GridView.view.cellWidth; height: 72
-                        property bool leftColumn: index % 2 === 0
+                        property bool leftColumn: index % langGrid.columns === 0
+                        property bool rightColumn: index % langGrid.columns === langGrid.columns - 1
                         property bool selected: appLang === modelData.code
                         color: langMa.pressed ? cRowPressed : "transparent"
 
@@ -7308,7 +7311,7 @@ Rectangle {
 
                         Rectangle {
                             anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                            anchors.leftMargin: langRow.leftColumn ? 32 : 0; anchors.rightMargin: langRow.leftColumn ? 0 : 32
+                            anchors.leftMargin: langRow.leftColumn ? 32 : 0; anchors.rightMargin: langRow.rightColumn ? 32 : 0
                             height: 1; color: cDivider
                         }
 

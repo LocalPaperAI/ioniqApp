@@ -44,7 +44,7 @@ Two native Home Grid applications styled with genuine Hyundai `eco3.0` tokens, o
 - **Bluelink Remote Climate — `Smart` Summer Vent-Only, Auto Front Seats & Up to 24 h Runtime (`Climate → Bluelink Climate`)** — Flush trapped hot cabin air using fresh outside air (**`Smart`** or **`Always`** Vent-Only with A/C & PTC heater off, while keeping Max Cooling A/C intact), control **Air Intake / Recirculation** (`Stock` | `Fresh Air` | `Recirculate`), automatically warm or ventilate front seats using **`Auto °C`** temperature thresholds (or fixed `Low` / `Med` / `High`), and configure **Min / Max Climatization Time** from **15 min up to 24 h** (auto-stopping safely on door open, `READY` mode, or HV battery `< 20%`).
 - **SSH Access (Dropbear `:2222`) & Wi-Fi Manager** — One-tap Dropbear SSH, live `wlan0` telemetry, network scan, saved networks, static `udhcpc`, and full-width OOTB **Touch Keyboard**.
 - **Tools & Diagnostics** — In-app **Log Viewer + 1-Tap USB Export**, **CAN Bus Logger** (DLT `TX`/`RX`/`SIG`/`MCU` capture with 40 MB cap & quick/custom event markers), **Run Script from USB** as root (auto-stages off `noexec` FAT sticks with native completion pop-up), and **Custom Boot Logo & Splash Animation** (switch between built-in Hyundai/N/Genesis/Kia firmware `.mp4` presets or import a custom USB `.mp4` `< 50 MB`, staged on `tmpfs` and bind-mounted read-only onto `/app/bin/hyundaiENew.mp4` before `ApplicationLauncher` with zero `/` writes).
-- **Multilingual Settings (`English` / `Italiano` / `Français` / `Deutsch` / `Svenska` / `Türkçe`, English default)** — Instant UI, Split-Screen EV Dashboard, keyboard, and system pop-up translation persisted in `/rw_data/ioniqapp/settings.conf` (and automatically shared with `addioCable` CarPlay Car Page & notices).
+- **Multilingual Settings (`English` / `Italiano` / `Français` / `Deutsch` / `Svenska` / `Türkçe` / `Polski`, English default)** — Instant UI, Split-Screen EV Dashboard, keyboard, and system pop-up translation persisted in `/rw_data/ioniqapp/settings.conf` (and automatically shared with `addioCable` CarPlay Car Page & notices).
 
 ### 2. Terminal
 - **Real Linux PTY + VT100/ANSI TrueColor** — Interactive `bash` shell running via `forkpty()`, rendering 16/256/24-bit colors and alt-screen TUIs with `Liberation Mono`.
@@ -306,7 +306,7 @@ Need help or testing a new Hyundai/Kia/Genesis `eco3.0` software version? Grab a
 | `ioniqappd` | `POST` | `/api/ssh/enable` / `disable` | Start/stop Dropbear SSH on port `2222` |
 | `ioniqappd` | `POST` | `/api/wifi/connect` | Connect to Wi-Fi (`ssid`, `psk`, `use_saved`) + DHCP |
 | `ioniqappd` | `POST` | `/api/wifi/disconnect` / `forget` | Disconnect client Wi-Fi or forget saved SSID |
-| `ioniqappd` | `POST` | `/api/settings/lang` | Set UI language (`lang=en` \| `it` \| `fr` \| `de` \| `sv` \| `tr`; default `en`) |
+| `ioniqappd` | `POST` | `/api/settings/lang` | Set UI language (`lang=en` \| `it` \| `fr` \| `de` \| `sv` \| `tr` \| `pl`; default `en`) |
 | `ioniqappd` | `POST` | `/api/settings/vehicle` | Set vehicle type (`extra=auto` \| `ev` \| `other`; default `auto`) |
 | `ioniqappd` | `POST` | `/api/system/reboot` | Cleanly reboot head unit |
 | `ioniqtermd` | `GET` | `/health` | Terminal daemon health & PTY dimensions |
