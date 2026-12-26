@@ -213,4 +213,36 @@ EOF
 IONIQAPP_SIM_TEMP_C=27.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
 grep -q 'TX \[4 162 8\] 255 255 255 255 68 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Seat Vent Med (0x44 = 68) at 27.0 C"
 
+# 9. Exact Issue #24 regression (@MMMZZZZ 2026-12-26 00:22:29 Bluelink Max-Heat test):
+#   (a) Sleeping-car pre-IGN3 wakeup split: Center Receive Data arrives while IGN3=0 (CAN asleep -> no temp),
+#       then IGN3=1 wakes CAN at 15.0 C (= vent_t1=15) when DoorState[0] arrives -> re-probes & converts to Vent-Only + Seat Vent Low (51 = 0x33)!
+IQ_ACTION=autoheat_set IQ_EXTRA="drv=auto,pas=door,wheel=auto,t_wheel=14,drv_t1=13,drv_t2=12,drv_t3=10,pas_t1=13,pas_t2=12,pas_t3=10,vent_ign=door,vent_t1=15,vent_t2=26,vent_t3=28" \
+    /bin/sh "$BASE/bin/ioniqapp-ctl.sh" >/dev/null
+IQ_ACTION=rclimate_set IQ_EXTRA="seats_heat=auto,seats_vent=auto,vent_only=smart,vent_fan=4,recirc=fresh,min_min=15,max_min=360" \
+    /bin/sh "$BASE/bin/ioniqapp-ctl.sh" >/dev/null
+: > "$BASE/logs/remote-climate.log"
+rm -f "$RUNDIR/rclimate.idx" "$RUNDIR/rclimate.st"
+echo 7000 > "$IONIQAPP_NOW_FILE"
+cat > "$FEED" <<'EOF'
+2026-12-26 00:22:29  [REQUEST]Remote Start URI[/evc/startFATC]
+2026-12-26 00:22:29  [REQUEST]Center Receive Data : duration[0], airctrl[1], defrost[1], heating1[4], tempvalue[1a], seatdrv[0], seatast[0], seatrl[0], seatrr[0]
+2026-12-26 00:22:29  [Climate]startEVRClimateControlService() MICOM_POWER.IGN3[0]
+EOF
+IONIQAPP_SIM_TEMP_C=none /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 'Smart Vent-Only waiting/kept Max Heating \[request\]' "$BASE/logs/remote-climate.log" || fail "missing pre-IGN3 wakeup log on sleeping car"
+
+cat > "$FEED" <<'EOF'
+2026-12-26 00:22:30  [DATA][MICOM][POWER]0x8340 ACC[0], IGN[0], IGN3[1], Moving[0], Stationary[0], IGNAfter8.5[0], TmuEnd[0], RPM[0], EvRdy[0], DTE[0]
+2026-12-26 00:22:30  EVRemoteServiceSendIG3Rly() TMU11 [3 9b][8] 10 1a 00 01 00 03 10 00
+2026-12-26 00:22:30  [Climate]DoorState[0], IGN[0], ACC[0]
+EOF
+IONIQAPP_SIM_TEMP_C=15.0 /bin/sh "$BASE/bin/ioniq-rclimate.sh" sim_once
+grep -q 're-probing outside temperature after IGN3/MCAN wakeup' "$BASE/logs/remote-climate.log" || fail "did not re-probe outside temp on DoorState[0]"
+grep -q 'Smart Vent-Only triggered on Max Heating \[doorstate_wakeup\]' "$BASE/logs/remote-climate.log" || fail "Smart Vent-Only did not trigger after DoorState[0] wakeup at 15.0 C"
+grep -q 'HVAC: applying Vent-Only' "$BASE/logs/remote-climate.log" || fail "missing Vent-Only HVAC on #24 15.0 C Max Heating"
+grep -q 'TX \[4 159 8\] 255 255 255 47 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Defrost cancel (47) on #24"
+grep -q 'TX \[4 161 8\] 255 63 255 255 255 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Rear Defogger OFF (63) on #24"
+grep -q 'TX \[4 202 8\] 255 255 255 255 255 255 127 255' "$BASE/logs/remote-climate.log" || fail "missing Wheel Heater cancel (127) on #24"
+grep -q 'TX \[4 162 8\] 255 255 255 255 51 255 255 255' "$BASE/logs/remote-climate.log" || fail "missing Front Seat Vent Low (51 = 0x33) at 15.0 C = vent_t1=15"
+
 echo "rclimate + autoproj: ok"

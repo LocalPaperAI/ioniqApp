@@ -1392,11 +1392,15 @@ cmd_carplay_ultra() {
             chsmack -a '*' "$IAP2_RUN/cpaac.vspi" 2>/dev/null || true
         }
         _dc_cur=$(tr -d '\r\n ' < /rw_data/om/iap2/dock.conf 2>/dev/null || echo "")
-        if [ -z "$_dc_cur" ] || [ "$_dc_cur" = "1" ]; then
+        if [ -z "$_dc_cur" ] || [ "$_dc_cur" = "0" ] || [ "$_dc_cur" = "auto" ]; then
+            printf '0\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+            chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
+        elif [ "$_dc_cur" = "1" ] || [ "$_dc_cur" = "bottom" ]; then
             printf '1\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
-        elif [ "$_dc_cur" = "stock" ] || [ "$_dc_cur" = "2" ]; then
+        elif [ "$_dc_cur" = "stock" ] || [ "$_dc_cur" = "2" ] || [ "$_dc_cur" = "side" ]; then
             printf '2\n' > "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             chmod 644 "$IAP2_RUN/cpaac.dock" 2>/dev/null || true
             chsmack -a '*' "$IAP2_RUN/cpaac.dock" 2>/dev/null || true

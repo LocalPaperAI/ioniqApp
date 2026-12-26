@@ -117,6 +117,8 @@ typedef struct {
     int has_31c_m40;
     int has_226;
     double temp_226;
+    int used_cached_226;
+    double cached_226;
 
     int seat_seen[NUM_SEATS];
     uint8_t seat_opt[NUM_SEATS];
@@ -160,6 +162,8 @@ typedef struct {
 
 #define EXIT_COOLDOWN_MS    90000LL   /* Ignore exit door openings for 90s after IGN OFF unless locked */
 #define PRE_IGN_EXPIRE_MS   600000LL  /* Pre-ignition door open valid for 10 min before IGN ON */
+#define CLU_CACHE_EXPIRE_MS 1800000LL /* Recent cluster 0x226 integer C cache valid for 30 min across IGN OFF -> Bluelink IGN3 */
+#define CLU_31C_MAX_DIFF_C  2.0       /* Max normal cluster rounding/damping offset vs live DATC 0x31C */
 #define IGN_SETTLE_MS       5000LL    /* Wait 5s after IGN ON for DATC/SHVU/ICU CAN readiness */
 #define BOARDING_SETTLE_MS  1500LL    /* 1.5s settle after passenger door opens during trip */
 #define LOG_MAX_BYTES       131072L   /* 128 KB log cap on /rw_data */
@@ -648,15 +652,21 @@ static void build_driver_only_41d_frames(int enable, uint8_t press_out[11], uint
 static void can_snapshot_finalize(CanSnapshot *snap) {
     snap->has_temp = 0;
     snap->temp_c = 0.0;
-    if (snap->has_31c) {
-        snap->has_temp = 1;
-        snap->temp_c = snap->temp_31c;
-    } else if (snap->has_31c_m40 && snap->has_226 && snap->temp_226 <= -38.0) {
+    /*
+     * Prefer CLU_02 (0x226 / 0x08822501, integer C shown on the instrument cluster) whenever it is
+     * present and within normal rounding/damping hysteresis (<= 2.0 C) of DATC_04 (0x31C / 0x0C431A02),
+     * so user-configured integer C thresholds match the dashboard display 1:1 (#24). If 0x226 differs
+     * by > 2.0 C (e.g. a stale cached frame after an overnight temperature swing), trust live 0x31C.
+     */
+    if (snap->has_31c_m40 && snap->has_226 && snap->temp_226 <= -38.0) {
         snap->has_temp = 1;
         snap->temp_c = -40.0;
-    } else if (snap->has_226) {
+    } else if (snap->has_226 && (!snap->has_31c || fabs(snap->temp_226 - snap->temp_31c) <= CLU_31C_MAX_DIFF_C)) {
         snap->has_temp = 1;
         snap->temp_c = snap->temp_226;
+    } else if (snap->has_31c) {
+        snap->has_temp = 1;
+        snap->temp_c = snap->temp_31c;
     }
 
     snap->hvac_seen = 0;
@@ -949,6 +959,55 @@ static int any_passenger_occupied(const DoorTracker *dt, const CanSnapshot *snap
         if (zone_is_occupied(dt, snap, z, eval_ms)) return 1;
     }
     return 0;
+}
+
+static void clu_temp_cache_save(double temp_226, int64_t now_ms) {
+    if (now_ms <= 0) return;
+    char path[PATH_MAX];
+    char tmp[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/autoheat.clu_temp", run_dir());
+    snprintf(tmp, sizeof(tmp), "%s/autoheat.clu_temp.tmp.%d", run_dir(), (int)getpid());
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return;
+    fprintf(fp, "temp_226=%.1f\nsaved_ms=%lld\n", temp_226, (long long)now_ms);
+    fclose(fp);
+    chmod(tmp, 0644);
+    smack_floor(tmp);
+    (void)rename(tmp, path);
+    smack_floor(path);
+}
+
+static void clu_temp_cache_apply(CanSnapshot *snap, int64_t now_ms) {
+    if (!snap || snap->has_226 || !snap->has_31c || now_ms <= 0) return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/autoheat.clu_temp", run_dir());
+    FILE *fp = fopen(path, "r");
+    if (!fp) return;
+    int got_t = 0;
+    double c_temp = 0.0;
+    int64_t saved_ms = -1;
+    char line[128];
+    while (fgets(line, sizeof(line), fp)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        if (strcmp(line, "temp_226") == 0) {
+            c_temp = strtod(eq + 1, NULL);
+            got_t = 1;
+        } else if (strcmp(line, "saved_ms") == 0) {
+            saved_ms = (int64_t)strtoll(eq + 1, NULL, 10);
+        }
+    }
+    fclose(fp);
+    if (!got_t || saved_ms <= 0 || now_ms < saved_ms) return;
+    if ((now_ms - saved_ms) > CLU_CACHE_EXPIRE_MS) return;
+    if (c_temp < -39.0 || c_temp > 100.0) return;
+    if (fabs(c_temp - snap->temp_31c) <= CLU_31C_MAX_DIFF_C) {
+        snap->used_cached_226 = 1;
+        snap->cached_226 = c_temp;
+        snap->has_temp = 1;
+        snap->temp_c = c_temp;
+    }
 }
 
 static void door_tracker_save(const DoorTracker *dt, int ign_on, int64_t now_ms) {
@@ -1680,6 +1739,43 @@ static int open_live_can_socket(void) {
     }
     return s;
 }
+
+/*
+ * Passive kernel-filtered PF_CAN socket watching ONLY CLU_02 (0x226 / 0x08822501) so cmd_watch()
+ * records the cluster's displayed integer C in /run/ioniqapp/autoheat.clu_temp with near-zero wakeups.
+ * Mask omits CAN_EFF_FLAG so both standard 0x226 and MICOM SPI EFF-tagged 0x80000226 match.
+ */
+static int open_clu_226_can_socket(void) {
+    int s = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+    if (s < 0) return -errno;
+    int fl = fcntl(s, F_GETFD, 0);
+    if (fl >= 0) fcntl(s, F_SETFD, fl | FD_CLOEXEC);
+    int nb = fcntl(s, F_GETFL, 0);
+    if (nb >= 0) fcntl(s, F_SETFL, nb | O_NONBLOCK);
+
+    struct can_filter flt[2];
+    memset(flt, 0, sizeof(flt));
+    flt[0].can_id = 0x226u;
+    flt[0].can_mask = CAN_EFF_MASK | CAN_RTR_FLAG;
+    flt[1].can_id = 0x08822501u;
+    flt[1].can_mask = CAN_EFF_MASK | CAN_RTR_FLAG;
+    if (setsockopt(s, SOL_CAN_RAW, CAN_RAW_FILTER, flt, sizeof(flt)) != 0) {
+        int e = -errno;
+        close(s);
+        return e;
+    }
+
+    struct sockaddr_can addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.can_family = AF_CAN;
+    addr.can_ifindex = 0;
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int e = -errno;
+        close(s);
+        return e;
+    }
+    return s;
+}
 #endif
 
 static int snapshot_has_wanted_frames(const CanSnapshot *snap, const AutoHeatConfig *cfg_opt) {
@@ -1749,11 +1845,12 @@ static int prime_and_read_can_snapshot(DbusConn *prime_bus, const AutoHeatConfig
         int64_t rem = deadline - now;
         if (rem <= 0) break;
 
-        if (elapsed >= 450 && snapshot_has_wanted_frames(snap, cfg_opt)) {
+        if (elapsed >= 450 && snapshot_has_wanted_frames(snap, cfg_opt) &&
+            (snap->has_226 || elapsed >= 850)) {
             break;
         }
         if (!reprimed && prime_bus && prime_bus->fd >= 0 && elapsed >= 750 &&
-            !snapshot_has_wanted_frames(snap, cfg_opt)) {
+            (!snapshot_has_wanted_frames(snap, cfg_opt) || !snap->has_226)) {
             reprimed = 1;
             (void)micom_prime_initial(prime_bus);
             continue;
@@ -1770,6 +1867,12 @@ static int prime_and_read_can_snapshot(DbusConn *prime_bus, const AutoHeatConfig
     }
     close(s);
     can_snapshot_finalize(snap);
+    int64_t fin_ms = monotonic_ms();
+    if (snap->has_226) {
+        clu_temp_cache_save(snap->temp_226, fin_ms);
+    } else {
+        clu_temp_cache_apply(snap, fin_ms);
+    }
     return 0;
 #else
     (void)prime_bus;
@@ -2185,10 +2288,14 @@ static int cmd_probe(void) {
     const char *plat = (detect_oem_2d_proc() || (snap.saw_2d && !snap.saw_3dhigh))
                        ? "2d" : (snap.saw_3dhigh ? "3dhigh" : "unknown");
     printf("{\"ok\":true,\"has_temp\":%s,\"temp_c\":%.1f,\"platform\":\"%s\",\"frames\":%d,"
+           "\"has_31c\":%s,\"temp_31c\":%.1f,\"has_226\":%s,\"temp_226\":%.1f,\"clu_cached\":%s,"
            "\"occupancy\":{\"can_doors\":%u,\"sbr_seen\":%u,\"sbr_occ\":%u},"
            "\"hvac\":{\"seen\":%s,\"active\":%s,\"driver_only_seen\":%s,\"driver_only\":%s},"
            "\"wheel\":{\"seen\":%s,\"on\":%s},\"seats\":[",
            snap.has_temp ? "true" : "false", snap.temp_c, plat, snap.frames_total,
+           snap.has_31c ? "true" : "false", snap.temp_31c,
+           snap.has_226 ? "true" : "false", snap.has_226 ? snap.temp_226 : (snap.used_cached_226 ? snap.cached_226 : 0.0),
+           snap.used_cached_226 ? "true" : "false",
            (unsigned)snap.can_door_open_mask, (unsigned)snap.sbr_seen_mask, (unsigned)snap.sbr_occ_mask,
            snap.hvac_seen ? "true" : "false", snap.hvac_active ? "true" : "false",
            snap.driver_only_seen ? "true" : "false", snap.driver_only_on ? "true" : "false",
@@ -2302,6 +2409,10 @@ static int cmd_watch(void) {
     DbusConn sys_bus, sess_bus;
     dbus_conn_init(&sys_bus);
     dbus_conn_init(&sess_bus);
+    int clu_can_fd = -1;
+#ifdef __linux__
+    clu_can_fd = open_clu_226_can_socket();
+#endif
 
     DoorTracker dt;
     door_tracker_init(&dt);
@@ -2394,13 +2505,22 @@ static int cmd_watch(void) {
             if (timeout_ms < 0 || rem < timeout_ms) timeout_ms = (int)rem;
         }
 
-        struct pollfd pfds[2];
+        struct pollfd pfds[3];
         int nfds = 0;
+        int sess_pidx = -1;
+        int clu_pidx = -1;
         pfds[nfds].fd = sys_bus.fd;
         pfds[nfds].events = POLLIN;
         nfds++;
         if (sess_bus.fd >= 0) {
+            sess_pidx = nfds;
             pfds[nfds].fd = sess_bus.fd;
+            pfds[nfds].events = POLLIN;
+            nfds++;
+        }
+        if (clu_can_fd >= 0) {
+            clu_pidx = nfds;
+            pfds[nfds].fd = clu_can_fd;
             pfds[nfds].events = POLLIN;
             nfds++;
         }
@@ -2414,6 +2534,29 @@ static int cmd_watch(void) {
         if (prc == 0) continue;
 
         now = monotonic_ms();
+
+#ifdef __linux__
+        if (clu_pidx >= 0 && (pfds[clu_pidx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            for (;;) {
+                struct can_frame cf;
+                ssize_t cn = read(clu_can_fd, &cf, sizeof(cf));
+                if (cn != (ssize_t)sizeof(cf)) {
+                    if (cn < 0 && (errno == EAGAIN || errno == EINTR)) break;
+                    close(clu_can_fd);
+                    clu_can_fd = -1;
+                    break;
+                }
+                if (cf.can_id & (CAN_RTR_FLAG | CAN_ERR_FLAG)) continue;
+                uint32_t cid = cf.can_id & 0x1FFFFFFFu;
+                if ((cid == 0x226u || cid == 0x08822501u) && cf.can_dlc >= 4 &&
+                    cf.data[3] >= 1 && cf.data[3] <= 140) {
+                    clu_temp_cache_save((double)cf.data[3] - 40.0, now);
+                }
+            }
+        }
+#else
+        (void)clu_pidx;
+#endif
 
         /* Drain System D-Bus signals (0x8340 power & 0x834B per-door CAR_IF) */
         if (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -2487,7 +2630,7 @@ static int cmd_watch(void) {
         }
 
         /* Drain Session D-Bus signals (ApplicationManager ign_status) */
-        if (nfds > 1 && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+        if (sess_pidx >= 0 && (pfds[sess_pidx].revents & (POLLIN | POLLHUP | POLLERR))) {
             if (dbus_fill_once(&sess_bus, 0) < 0) {
                 dbus_conn_close(&sess_bus);
             } else {
@@ -2532,6 +2675,7 @@ static int cmd_watch(void) {
 
     dbus_conn_close(&sys_bus);
     dbus_conn_close(&sess_bus);
+    if (clu_can_fd >= 0) close(clu_can_fd);
     unlink(pgf);
     if (lock_fd >= 0) close(lock_fd);
     log_msg("watcher stopped cleanly");
@@ -2690,8 +2834,27 @@ static int run_selftest(void) {
     parse_can_frame(0x80000383u, 1, 8, datc_383, &s);
     parse_can_frame(0x80000384u, 1, 8, datc_384, &s);
     can_snapshot_finalize(&s);
-    CHECK(s.has_temp && fabs(s.temp_c - 4.5) < 0.01, "EFF-tagged 11-bit 0x8000031C -> 4.5 C");
+    CHECK(s.has_31c && fabs(s.temp_31c - 4.5) < 0.01, "EFF-tagged 11-bit 0x8000031C -> 4.5 C");
     CHECK(s.has_226 && fabs(s.temp_226 - 4.0) < 0.01, "EFF-tagged 11-bit 0x80000226 -> 4.0 C");
+    CHECK(s.has_temp && fabs(s.temp_c - 4.0) < 0.01, "prefers cluster 0x226 (4.0 C) when within 2.0 C of 0x31C (4.5 C)");
+
+    /* #24 regression: cluster 0x08822501 reports 15 C while DATC 0x0C431A02 reports 14.0 C -> matches cluster 15.0 C */
+    CanSnapshot s24;
+    memset(&s24, 0, sizeof(s24));
+    uint8_t d31c_14[8] = { 110, 0, 0, 0, 0, 0, 0, 0 }; /* 110*0.5 - 41 = 14.0 C */
+    uint8_t d226_15[8] = { 0, 0, 0, 55, 0, 0, 0, 0 };  /* 55 - 40 = 15.0 C */
+    parse_can_frame(0x0C431A02u, 1, 8, d31c_14, &s24);
+    parse_can_frame(0x08822501u, 1, 8, d226_15, &s24);
+    can_snapshot_finalize(&s24);
+    CHECK(s24.has_temp && fabs(s24.temp_c - 15.0) < 0.01, "#24 cluster 15 C preferred over DATC 14.0 C");
+
+    /* Stale 0x226 guard: if cached/stale 0x226 (15 C) diverges > 2.0 C from live 0x31C (2.0 C), trust live 0x31C */
+    memset(&s24, 0, sizeof(s24));
+    uint8_t d31c_02[8] = { 86, 0, 0, 0, 0, 0, 0, 0 };  /* 86*0.5 - 41 = 2.0 C */
+    parse_can_frame(0x0C431A02u, 1, 8, d31c_02, &s24);
+    parse_can_frame(0x08822501u, 1, 8, d226_15, &s24);
+    can_snapshot_finalize(&s24);
+    CHECK(s24.has_temp && fabs(s24.temp_c - 2.0) < 0.01, "divergent stale 0x226 (>2 C) rejected in favor of live 0x31C");
     CHECK(s.seat_seen[ZONE_DRV] && s.seat_opt[ZONE_DRV] == 6 && s.seat_state[ZONE_DRV] == 2, "EFF-tagged 0x496 decode");
     CHECK(s.wheel_seen && s.wheel_on == 1, "EFF-tagged 0x418 wheel ON decode");
     CHECK(s.hvac_seen && s.hvac_active == 1, "EFF-tagged 0x383/0x384 HVAC active");
@@ -2789,8 +2952,29 @@ static int run_selftest(void) {
         CHECK(door_zone_is_boarded(&ldt, ZONE_RL, 215000) == 1, "loaded live RL boarding");
         CHECK(door_zone_is_boarded(&ldt, ZONE_RR, 215000) == 0, "loaded RR stays unboarded");
 
+        /* Verify recent cluster 0x226 tmpfs cache bridges IGN OFF -> Bluelink IGN3=1 when CLU is dark */
+        clu_temp_cache_save(15.0, 210000);
+        CanSnapshot s_ign3;
+        memset(&s_ign3, 0, sizeof(s_ign3));
+        uint8_t f31c_14[8] = { 110, 0, 0, 0, 0, 0, 0, 0 }; /* 14.0 C */
+        parse_can_frame(0x0C431A02u, 1, 8, f31c_14, &s_ign3);
+        can_snapshot_finalize(&s_ign3);
+        clu_temp_cache_apply(&s_ign3, 230000); /* 20 s after IGN OFF */
+        CHECK(s_ign3.used_cached_226 == 1 && fabs(s_ign3.temp_c - 15.0) < 0.01,
+              "recent cluster 15 C cache applied during Bluelink IGN3 when 0x31C=14.0 C");
+
+        /* Expired (> 30 min) cluster cache must NOT override live 0x31C */
+        memset(&s_ign3, 0, sizeof(s_ign3));
+        parse_can_frame(0x0C431A02u, 1, 8, f31c_14, &s_ign3);
+        can_snapshot_finalize(&s_ign3);
+        clu_temp_cache_apply(&s_ign3, 210000 + CLU_CACHE_EXPIRE_MS + 1000);
+        CHECK(s_ign3.used_cached_226 == 0 && fabs(s_ign3.temp_c - 14.0) < 0.01,
+              "expired cluster cache (>30m) ignored in favor of live 0x31C");
+
         char dp[PATH_MAX];
         snprintf(dp, sizeof(dp), "%s/autoheat.doors", test_rd);
+        unlink(dp);
+        snprintf(dp, sizeof(dp), "%s/autoheat.clu_temp", test_rd);
         unlink(dp);
         rmdir(test_rd);
     }

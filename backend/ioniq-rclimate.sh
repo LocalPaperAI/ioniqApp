@@ -43,6 +43,7 @@ IDX="$RUNDIR/rclimate.idx"
 MAXF="$RUNDIR/rclimate.max"
 ST="$RUNDIR/rclimate.st"
 ST_TS="$RUNDIR/rclimate.st_ts"
+REQF="$RUNDIR/rclimate.req"
 NEW="$RUNDIR/rclimate.new"
 EXT_ACTF="$RUNDIR/rclimate.ext_active"
 # Stage busctl inside a dedicated subdir as TestCrypto so /proc/<pid>/exe basename satisfies
@@ -329,6 +330,7 @@ load_autoheat_thresholds() {
 HAS_TEMP=0
 TEMP_X10=0
 PROBE_WHEEL_SEEN_ON=0
+PROBE_TEMP_DESC="none"
 
 parse_temp_c_to_x10() {
     _raw=${1:-}
@@ -363,8 +365,14 @@ probe_outside_temp_x10() {
     HAS_TEMP=0
     TEMP_X10=0
     PROBE_WHEEL_SEEN_ON=0
+    PROBE_TEMP_DESC="none"
     if [ -n "${IONIQAPP_SIM_TEMP_C:-}" ]; then
+        if [ "${IONIQAPP_SIM_TEMP_C}" = "none" ]; then
+            PROBE_TEMP_DESC="sim:none"
+            return 0
+        fi
         parse_temp_c_to_x10 "$IONIQAPP_SIM_TEMP_C" || true
+        PROBE_TEMP_DESC="sim:${IONIQAPP_SIM_TEMP_C}"
         return 0
     fi
     _ah_sh="$BIN/ioniq-autoheat.sh"
@@ -381,6 +389,18 @@ probe_outside_temp_x10() {
             _tpart=${_pjson#*'"has_temp":true,"temp_c":'}
             _tval=${_tpart%%[,}]*}
             parse_temp_c_to_x10 "$_tval" || true
+            PROBE_TEMP_DESC="can:${_tval}"
+            case "$_pjson" in
+                *'"has_31c":'*)
+                    _dpart=${_pjson#*'"has_31c":'}
+                    _dpart=${_dpart%%',"occupancy"'*}
+                    PROBE_TEMP_DESC="can:${_tval}(has_31c:${_dpart})"
+                    ;;
+            esac
+            ;;
+        *'"frames":'*)
+            _fpart=${_pjson#*'"frames":'}
+            PROBE_TEMP_DESC="no_temp(frames:${_fpart%%[,}]*})"
             ;;
     esac
     return 0
@@ -774,6 +794,11 @@ HVAC_OVERRIDE_APPLIED=0
 SMART_FROM_MAX_HEAT=0
 MAX_HEAT_H=0
 STRG_WHL_ON=0
+REQ_SEEN=0
+REQ_NEED_TEMP=0
+REQ_IS_HEAT=0
+REQ_SD="0"; REQ_SA="0"; REQ_SL="0"; REQ_SR="0"
+REQ_H="0"; REQ_DF="0"; REQ_TV="10"; REQ_TV_NUM=16
 SESSION_START_TS=0
 LAST_BLOWER_STEP=0
 EXT_REM=0
@@ -823,6 +848,7 @@ remote_hvac_stop() {
     WHEEL_SESSION=0
     HVAC_OVERRIDE_WANT="none"
     HVAC_OVERRIDE_APPLIED=0
+    clear_pending_req
     SESSION_START_TS=0
     tmu_service_ctl 0 "$EXT_GEN"
     EXT_ACTIVE=0
@@ -857,6 +883,7 @@ extend_cancel() {
     WHEEL_SESSION=0
     HVAC_OVERRIDE_WANT="none"
     HVAC_OVERRIDE_APPLIED=0
+    clear_pending_req
     SESSION_START_TS=0
     tmu_service_ctl 0 "$EXT_GEN"
     EXT_ACTIVE=0
@@ -888,6 +915,32 @@ cancel_external_active() {
     tmu_service_ctl 0 "$_g"
 }
 
+clear_pending_req() {
+    REQ_SEEN=0
+    REQ_NEED_TEMP=0
+    rm -f "$REQF" 2>/dev/null || true
+}
+
+save_pending_req() {
+    printf '%s %s %s %s %s %s %s %s %s %s %s %s %s %s\n' \
+        "$REQ_SEEN" "$REQ_NEED_TEMP" "$HAS_TEMP" "$REQ_IS_HEAT" \
+        "${REQ_SD:-0}" "${REQ_SA:-0}" "${REQ_SL:-0}" "${REQ_SR:-0}" \
+        "${REQ_H:-0}" "${REQ_DF:-0}" "${REQ_TV:-10}" "$REQ_TV_NUM" \
+        "$HVAC_OVERRIDE_WANT" "$SEAT_TARGET" > "$REQF" 2>/dev/null || true
+}
+
+load_pending_req() {
+    [ -f "$REQF" ] || return 0
+    _rq=$(cat "$REQF" 2>/dev/null || echo "")
+    [ -n "$_rq" ] || return 0
+    set -- $_rq
+    [ $# -ge 14 ] || return 0
+    REQ_SEEN=$1; REQ_NEED_TEMP=$2; HAS_TEMP=$3; REQ_IS_HEAT=$4
+    REQ_SD=$5; REQ_SA=$6; REQ_SL=$7; REQ_SR=$8
+    REQ_H=$9; REQ_DF=${10}; REQ_TV=${11}; REQ_TV_NUM=${12}
+    HVAC_OVERRIDE_WANT=${13}; SEAT_TARGET=${14}
+}
+
 cabin_target_settled() {
     # In manual Vent-Only mode there is no closed-loop thermostat target; run until max_min.
     [ "$HVAC_OVERRIDE_APPLIED" = "1" ] && [ "$HVAC_OVERRIDE_WANT" = "vent_only" ] && return 1
@@ -899,6 +952,170 @@ cabin_target_settled() {
         return 0
     fi
     return 1
+}
+
+evaluate_remote_request() {
+    _ev_src=${1:-request}
+    load_conf
+    sd=$REQ_SD; sa=$REQ_SA; sl=$REQ_SL; sr=$REQ_SR
+    h=$REQ_H; df=$REQ_DF; tv=$REQ_TV; tv_num=$REQ_TV_NUM
+    _is_heat_req=$REQ_IS_HEAT
+
+    REQ_NEED_TEMP=0
+    if [ "$RC_SEATS_HEAT" = "auto" ] || [ "$RC_SEATS_VENT" = "auto" ] || \
+       { [ "$RC_VENT_ONLY" = "smart" ] && [ "$_is_heat_req" = "1" ]; }; then
+        REQ_NEED_TEMP=1
+        load_autoheat_thresholds
+        probe_outside_temp_x10
+    fi
+
+    # 1. Decide HVAC override (Vent-Only vs Recirculation override)
+    HVAC_OVERRIDE_WANT="none"
+    SMART_FROM_MAX_HEAT=0
+    MAX_HEAT_H="${h:-0}"
+    if [ "$RC_VENT_ONLY" = "always" ] && [ "${df:-0}" = "0" ]; then
+        HVAC_OVERRIDE_WANT="vent_only"
+    elif [ "$RC_VENT_ONLY" = "smart" ]; then
+        # Smart Vent-Only (#24):
+        #   - Normal Bluelink starts (_is_heat_req=0, tv_num > 6) => normal A/C cooling / heating (no change)
+        #   - Max Cooling over Bluelink (tv_num <= 6, LO / 17.0 C) => max cooling (no change)
+        #   - Max Heating over Bluelink (_is_heat_req=1) => Vent-Only if outside temp >= Seat Cool Low (AH_VT1),
+        #     else Max Heating (no change)
+        if [ "$_is_heat_req" = "1" ]; then
+            if [ "$HAS_TEMP" = "1" ] && [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
+                HVAC_OVERRIDE_WANT="vent_only"
+                SMART_FROM_MAX_HEAT=1
+                [ "$NO_TX" = "0" ] && log_rc "HVAC: Smart Vent-Only triggered on Max Heating [$_ev_src] (temp_x10=$TEMP_X10 >= $((AH_VT1 * 10)), $PROBE_TEMP_DESC)"
+            elif [ "$HAS_TEMP" = "1" ]; then
+                [ "$NO_TX" = "0" ] && log_rc "HVAC: Smart Vent-Only kept Max Heating [$_ev_src] (temp_x10=$TEMP_X10 < $((AH_VT1 * 10)) threshold, $PROBE_TEMP_DESC)"
+            else
+                [ "$NO_TX" = "0" ] && log_rc "HVAC: Smart Vent-Only waiting/kept Max Heating [$_ev_src] (outside temp unavailable, $PROBE_TEMP_DESC)"
+            fi
+        fi
+        if [ "$HVAC_OVERRIDE_WANT" = "none" ] && [ "$RC_RECIRC" != "stock" ]; then
+            HVAC_OVERRIDE_WANT="recirc_only"
+        fi
+    elif [ "$RC_RECIRC" != "stock" ]; then
+        HVAC_OVERRIDE_WANT="recirc_only"
+    fi
+
+    # 2. Decide Front Seat Heating vs Front Seat Ventilation (+ optional Steering Wheel)
+    SEAT_TARGET="off"
+    WANT_WHEEL=0
+    if [ "${sd:-0}${sa:-0}${sl:-0}${sr:-0}" != "0000" ]; then
+        [ "$NO_TX" = "0" ] && log_rc "SEATS: Bluelink requested seats ($sd $sa $sl $sr) - leaving to car"
+    elif [ "$RC_SEATS_HEAT" = "auto" ] || [ "$RC_SEATS_VENT" = "auto" ]; then
+        if [ "$HAS_TEMP" = "1" ]; then
+            if [ "$TEMP_X10" -lt $((AH_DRV_T3 * 10)) ]; then drv_nib=8
+            elif [ "$TEMP_X10" -lt $((AH_DRV_T2 * 10)) ]; then drv_nib=7
+            elif [ "$TEMP_X10" -lt $((AH_DRV_T1 * 10)) ]; then drv_nib=6
+            else drv_nib=15; fi
+
+            if [ "$TEMP_X10" -lt $((AH_PAS_T3 * 10)) ]; then pas_nib=8
+            elif [ "$TEMP_X10" -lt $((AH_PAS_T2 * 10)) ]; then pas_nib=7
+            elif [ "$TEMP_X10" -lt $((AH_PAS_T1 * 10)) ]; then pas_nib=6
+            else pas_nib=15; fi
+
+            if [ "$RC_SEATS_HEAT" = "auto" ] && [ "$HVAC_OVERRIDE_WANT" != "vent_only" ] && \
+               [ "$AH_WHEEL" = "auto" ] && [ "$TEMP_X10" -lt $((AH_TW * 10)) ] && [ "$PROBE_WHEEL_SEEN_ON" = "0" ]; then
+                WANT_WHEEL=1
+            fi
+
+            if [ "$RC_SEATS_HEAT" = "auto" ] && [ "$HVAC_OVERRIDE_WANT" != "vent_only" ] && \
+               { [ "$drv_nib" != "15" ] || [ "$pas_nib" != "15" ]; }; then
+                SEAT_TARGET="raw:$(( drv_nib * 16 + pas_nib ))"
+                [ "$NO_TX" = "0" ] && log_rc "SEATS: auto heat (temp_x10=$TEMP_X10 drv=$drv_nib pas=$pas_nib) -> arming $SEAT_TARGET"
+            elif [ "$RC_SEATS_VENT" = "auto" ] && \
+                 { [ "$_is_heat_req" = "0" ] || [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; } && \
+                 [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
+                if [ "$TEMP_X10" -ge $((AH_VT3 * 10)) ]; then SEAT_TARGET="5"
+                elif [ "$TEMP_X10" -ge $((AH_VT2 * 10)) ]; then SEAT_TARGET="4"
+                else SEAT_TARGET="3"; fi
+                [ "$NO_TX" = "0" ] && log_rc "SEATS: auto vent (temp_x10=$TEMP_X10) -> arming front seat ventilation level $SEAT_TARGET"
+            elif [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+                case "$RC_SEATS_VENT" in
+                    3|4|5)
+                        SEAT_TARGET="$RC_SEATS_VENT"
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate -> arming front seat ventilation level $SEAT_TARGET"
+                        ;;
+                    *)
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
+                        ;;
+                esac
+            elif [ "$_is_heat_req" = "1" ]; then
+                case "$RC_SEATS_HEAT" in
+                    6|7|8)
+                        SEAT_TARGET="$RC_SEATS_HEAT"
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (heating1=$h defrost=$df) -> arming front seat heating level $SEAT_TARGET"
+                        ;;
+                    *)
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
+                        ;;
+                esac
+            else
+                case "$RC_SEATS_VENT" in
+                    3|4|5)
+                        SEAT_TARGET="$RC_SEATS_VENT"
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: warm remote climate -> arming front seat ventilation level $SEAT_TARGET"
+                        ;;
+                    *)
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
+                        ;;
+                esac
+            fi
+        else
+            # Fallback when CAN outside temp is unavailable
+            if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+                case "$RC_SEATS_VENT" in
+                    auto)  SEAT_TARGET="3" ;;
+                    3|4|5) SEAT_TARGET="$RC_SEATS_VENT" ;;
+                esac
+                [ "$SEAT_TARGET" != "off" ] && [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate (no CAN temp) -> arming front seat ventilation level $SEAT_TARGET"
+            elif [ "$_is_heat_req" = "1" ]; then
+                case "$RC_SEATS_HEAT" in
+                    auto)  [ "$_ev_src" != "request" ] && SEAT_TARGET="6" ;;
+                    6|7|8) SEAT_TARGET="$RC_SEATS_HEAT" ;;
+                esac
+                [ "$SEAT_TARGET" != "off" ] && [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (no CAN temp) -> arming front seat heating level $SEAT_TARGET"
+            else
+                case "$RC_SEATS_VENT" in
+                    3|4|5)
+                        SEAT_TARGET="$RC_SEATS_VENT"
+                        [ "$NO_TX" = "0" ] && log_rc "SEATS: cooling remote climate (no CAN temp) -> arming front seat ventilation level $SEAT_TARGET"
+                        ;;
+                    *)
+                        [ "$_ev_src" != "request" ] && [ "$NO_TX" = "0" ] && log_rc "SEATS: remote climate (no CAN temp, heating/defrost=0) -> seats left off"
+                        ;;
+                esac
+            fi
+        fi
+    elif [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+        if [ "$RC_SEATS_VENT" != "off" ]; then
+            SEAT_TARGET="$RC_SEATS_VENT"
+            [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate -> arming front seat ventilation level $SEAT_TARGET"
+        fi
+    elif [ "$_is_heat_req" = "1" ]; then
+        if [ "$RC_SEATS_HEAT" != "off" ]; then
+            SEAT_TARGET="$RC_SEATS_HEAT"
+            [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (heating1=$h defrost=$df) -> arming front seat heating level $SEAT_TARGET"
+        fi
+    else
+        if [ "$RC_SEATS_VENT" != "off" ]; then
+            SEAT_TARGET="$RC_SEATS_VENT"
+            [ "$NO_TX" = "0" ] && log_rc "SEATS: cooling/warm remote climate (temp=0x${tv:-10}) -> arming front seat ventilation level $SEAT_TARGET"
+        else
+            [ "$NO_TX" = "0" ] && log_rc "SEATS: remote climate without heating/defrost -> seats left off"
+        fi
+    fi
+
+    if [ "$SEAT_TARGET" != "off" ] || [ "$WANT_WHEEL" = "1" ] || [ "$HVAC_OVERRIDE_WANT" != "none" ]; then
+        ST_MEM="want"; echo "want" > "$ST"
+    elif [ "$_ev_src" = "request" ] && [ "$REQ_NEED_TEMP" = "1" ] && [ "$HAS_TEMP" = "0" ]; then
+        # Center Receive Data arrived while IGN3=0 (car CAN still asleep); stay armed to re-probe at DoorState[0]
+        ST_MEM="want"; echo "want" > "$ST"
+    else
+        ST_MEM="idle"; echo "idle" > "$ST"
+    fi
 }
 
 process_line() {
@@ -928,6 +1145,7 @@ process_line() {
             WHEEL_SESSION=0
             HVAC_OVERRIDE_WANT="none"
             HVAC_OVERRIDE_APPLIED=0
+            clear_pending_req
             SESSION_START_TS=0
             LAST_BLOWER_STEP=0
             ;;
@@ -950,6 +1168,7 @@ process_line() {
             SMART_FROM_MAX_HEAT=0
             MAX_HEAT_H=0
             STRG_WHL_ON=0
+            clear_pending_req
             LAST_BLOWER_STEP=0
             EXT_REM=$(derived_extend_cycles)
             EXT_NUM=0
@@ -983,163 +1202,18 @@ process_line() {
             ;;
         *"Center Receive Data :"*)
             [ "$ST_MEM" = "start" ] || return 0
-            load_conf
-            sd=$(extract_field seatdrv "$l"); sa=$(extract_field seatast "$l")
-            sl=$(extract_field seatrl "$l");  sr=$(extract_field seatrr "$l")
-            h=$(extract_field heating1 "$l"); df=$(extract_field defrost "$l")
-            tv=$(extract_field tempvalue "$l")
-            case "$tv" in ''|*[!0-9a-fA-F]*) tv_num=16 ;; *) tv_num=$((0x$tv)) ;; esac
-
-            _is_heat_req=0
-            if [ "${h:-0}" != "0" ] || [ "${df:-0}" != "0" ]; then
-                _is_heat_req=1
+            REQ_SD=$(extract_field seatdrv "$l"); REQ_SA=$(extract_field seatast "$l")
+            REQ_SL=$(extract_field seatrl "$l");  REQ_SR=$(extract_field seatrr "$l")
+            REQ_H=$(extract_field heating1 "$l"); REQ_DF=$(extract_field defrost "$l")
+            REQ_TV=$(extract_field tempvalue "$l")
+            case "$REQ_TV" in ''|*[!0-9a-fA-F]*) REQ_TV_NUM=16 ;; *) REQ_TV_NUM=$((0x$REQ_TV)) ;; esac
+            REQ_IS_HEAT=0
+            if [ "${REQ_H:-0}" != "0" ] || [ "${REQ_DF:-0}" != "0" ]; then
+                REQ_IS_HEAT=1
             fi
-
-            _need_temp=0
-            if [ "$RC_SEATS_HEAT" = "auto" ] || [ "$RC_SEATS_VENT" = "auto" ] || \
-               { [ "$RC_VENT_ONLY" = "smart" ] && [ "$_is_heat_req" = "1" ]; }; then
-                _need_temp=1
-                load_autoheat_thresholds
-                probe_outside_temp_x10
-            fi
-
-            # 1. Decide HVAC override (Vent-Only vs Recirculation override)
-            HVAC_OVERRIDE_WANT="none"
-            SMART_FROM_MAX_HEAT=0
-            MAX_HEAT_H="${h:-0}"
-            if [ "$RC_VENT_ONLY" = "always" ] && [ "${df:-0}" = "0" ]; then
-                HVAC_OVERRIDE_WANT="vent_only"
-            elif [ "$RC_VENT_ONLY" = "smart" ]; then
-                # Smart Vent-Only (#24):
-                #   - Normal Bluelink starts (_is_heat_req=0, tv_num > 6) => normal A/C cooling / heating (no change)
-                #   - Max Cooling over Bluelink (tv_num <= 6, LO / 17.0 C) => max cooling (no change)
-                #   - Max Heating over Bluelink (_is_heat_req=1) => Vent-Only if outside temp >= Seat Cool Low (AH_VT1),
-                #     else Max Heating (no change)
-                if [ "$_is_heat_req" = "1" ] && [ "$HAS_TEMP" = "1" ] && [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
-                    HVAC_OVERRIDE_WANT="vent_only"
-                    SMART_FROM_MAX_HEAT=1
-                    [ "$NO_TX" = "0" ] && log_rc "HVAC: Smart Vent-Only triggered on Max Heating (temp_x10=$TEMP_X10 >= $((AH_VT1 * 10)))"
-                elif [ "$RC_RECIRC" != "stock" ]; then
-                    HVAC_OVERRIDE_WANT="recirc_only"
-                fi
-            elif [ "$RC_RECIRC" != "stock" ]; then
-                HVAC_OVERRIDE_WANT="recirc_only"
-            fi
-
-            # 2. Decide Front Seat Heating vs Front Seat Ventilation (+ optional Steering Wheel)
-            SEAT_TARGET="off"
-            WANT_WHEEL=0
-            if [ "${sd:-0}${sa:-0}${sl:-0}${sr:-0}" != "0000" ]; then
-                [ "$NO_TX" = "0" ] && log_rc "SEATS: Bluelink requested seats ($sd $sa $sl $sr) - leaving to car"
-            elif [ "$RC_SEATS_HEAT" = "auto" ] || [ "$RC_SEATS_VENT" = "auto" ]; then
-                if [ "$HAS_TEMP" = "1" ]; then
-                    if [ "$TEMP_X10" -lt $((AH_DRV_T3 * 10)) ]; then drv_nib=8
-                    elif [ "$TEMP_X10" -lt $((AH_DRV_T2 * 10)) ]; then drv_nib=7
-                    elif [ "$TEMP_X10" -lt $((AH_DRV_T1 * 10)) ]; then drv_nib=6
-                    else drv_nib=15; fi
-
-                    if [ "$TEMP_X10" -lt $((AH_PAS_T3 * 10)) ]; then pas_nib=8
-                    elif [ "$TEMP_X10" -lt $((AH_PAS_T2 * 10)) ]; then pas_nib=7
-                    elif [ "$TEMP_X10" -lt $((AH_PAS_T1 * 10)) ]; then pas_nib=6
-                    else pas_nib=15; fi
-
-                    if [ "$RC_SEATS_HEAT" = "auto" ] && [ "$HVAC_OVERRIDE_WANT" != "vent_only" ] && \
-                       [ "$AH_WHEEL" = "auto" ] && [ "$TEMP_X10" -lt $((AH_TW * 10)) ] && [ "$PROBE_WHEEL_SEEN_ON" = "0" ]; then
-                        WANT_WHEEL=1
-                    fi
-
-                    if [ "$RC_SEATS_HEAT" = "auto" ] && [ "$HVAC_OVERRIDE_WANT" != "vent_only" ] && \
-                       { [ "$drv_nib" != "15" ] || [ "$pas_nib" != "15" ]; }; then
-                        SEAT_TARGET="raw:$(( drv_nib * 16 + pas_nib ))"
-                        [ "$NO_TX" = "0" ] && log_rc "SEATS: auto heat (temp_x10=$TEMP_X10 drv=$drv_nib pas=$pas_nib) -> arming $SEAT_TARGET"
-                    elif [ "$RC_SEATS_VENT" = "auto" ] && \
-                         { [ "$_is_heat_req" = "0" ] || [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; } && \
-                         [ "$TEMP_X10" -ge $((AH_VT1 * 10)) ]; then
-                        if [ "$TEMP_X10" -ge $((AH_VT3 * 10)) ]; then SEAT_TARGET="5"
-                        elif [ "$TEMP_X10" -ge $((AH_VT2 * 10)) ]; then SEAT_TARGET="4"
-                        else SEAT_TARGET="3"; fi
-                        [ "$NO_TX" = "0" ] && log_rc "SEATS: auto vent (temp_x10=$TEMP_X10) -> arming front seat ventilation level $SEAT_TARGET"
-                    elif [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-                        case "$RC_SEATS_VENT" in
-                            3|4|5)
-                                SEAT_TARGET="$RC_SEATS_VENT"
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate -> arming front seat ventilation level $SEAT_TARGET"
-                                ;;
-                            *)
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
-                                ;;
-                        esac
-                    elif [ "$_is_heat_req" = "1" ]; then
-                        case "$RC_SEATS_HEAT" in
-                            6|7|8)
-                                SEAT_TARGET="$RC_SEATS_HEAT"
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (heating1=$h defrost=$df) -> arming front seat heating level $SEAT_TARGET"
-                                ;;
-                            *)
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
-                                ;;
-                        esac
-                    else
-                        case "$RC_SEATS_VENT" in
-                            3|4|5)
-                                SEAT_TARGET="$RC_SEATS_VENT"
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: warm remote climate -> arming front seat ventilation level $SEAT_TARGET"
-                                ;;
-                            *)
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: auto deadband (temp_x10=$TEMP_X10) -> seats left off"
-                                ;;
-                        esac
-                    fi
-                else
-                    # Fallback when CAN outside temp is unavailable
-                    if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-                        case "$RC_SEATS_VENT" in
-                            auto)  SEAT_TARGET="3" ;;
-                            3|4|5) SEAT_TARGET="$RC_SEATS_VENT" ;;
-                        esac
-                        [ "$SEAT_TARGET" != "off" ] && [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate (no CAN temp) -> arming front seat ventilation level $SEAT_TARGET"
-                    elif [ "$_is_heat_req" = "1" ]; then
-                        case "$RC_SEATS_HEAT" in
-                            auto)  SEAT_TARGET="6" ;;
-                            6|7|8) SEAT_TARGET="$RC_SEATS_HEAT" ;;
-                        esac
-                        [ "$SEAT_TARGET" != "off" ] && [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (no CAN temp) -> arming front seat heating level $SEAT_TARGET"
-                    else
-                        case "$RC_SEATS_VENT" in
-                            3|4|5)
-                                SEAT_TARGET="$RC_SEATS_VENT"
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: cooling remote climate (no CAN temp) -> arming front seat ventilation level $SEAT_TARGET"
-                                ;;
-                            *)
-                                [ "$NO_TX" = "0" ] && log_rc "SEATS: remote climate (no CAN temp, heating/defrost=0) -> seats left off"
-                                ;;
-                        esac
-                    fi
-                fi
-            elif [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-                if [ "$RC_SEATS_VENT" != "off" ]; then
-                    SEAT_TARGET="$RC_SEATS_VENT"
-                    [ "$NO_TX" = "0" ] && log_rc "SEATS: Vent-Only climate -> arming front seat ventilation level $SEAT_TARGET"
-                fi
-            elif [ "$_is_heat_req" = "1" ]; then
-                if [ "$RC_SEATS_HEAT" != "off" ]; then
-                    SEAT_TARGET="$RC_SEATS_HEAT"
-                    [ "$NO_TX" = "0" ] && log_rc "SEATS: cold remote climate (heating1=$h defrost=$df) -> arming front seat heating level $SEAT_TARGET"
-                fi
-            else
-                if [ "$RC_SEATS_VENT" != "off" ]; then
-                    SEAT_TARGET="$RC_SEATS_VENT"
-                    [ "$NO_TX" = "0" ] && log_rc "SEATS: cooling/warm remote climate (temp=0x${tv:-10}) -> arming front seat ventilation level $SEAT_TARGET"
-                else
-                    [ "$NO_TX" = "0" ] && log_rc "SEATS: remote climate without heating/defrost -> seats left off"
-                fi
-            fi
-
-            if [ "$SEAT_TARGET" != "off" ] || [ "$WANT_WHEEL" = "1" ] || [ "$HVAC_OVERRIDE_WANT" != "none" ]; then
-                ST_MEM="want"; echo "want" > "$ST"
-            else
-                ST_MEM="idle"; echo "idle" > "$ST"
-            fi
+            REQ_SEEN=1
+            evaluate_remote_request "request"
+            save_pending_req
             ;;
         *"DATC_MainBlowerDisp["*|*"DATC_FrDrvBlwDis["*)
             _bl=$(extract_field DATC_MainBlowerDisp "$l")
@@ -1155,35 +1229,44 @@ process_line() {
                 if [ "$EXT_ACTIVE" = "1" ] && [ "$NO_TX" = "0" ]; then
                     extend_cancel "DoorState[$_ds]"
                 fi
-            elif [ "$ST_MEM" = "want" ]; then
-                if [ "$NO_TX" = "0" ]; then
-                    if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
-                        # Wait 2s after DoorState[0] when overriding Max Heating so TmsRemoteApp's
-                        # RemoteServiceSendHeating[1] (0x04A2 d2=0x5f) finishes before we cancel defog/wheel
-                        [ "$SMART_FROM_MAX_HEAT" = "1" ] && sleep_s 2
-                        apply_vent_only_hvac 1
-                        HVAC_OVERRIDE_APPLIED=1
-                    elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
-                        apply_recirc_override
-                        HVAC_OVERRIDE_APPLIED=1
-                    fi
-                    if [ "$WANT_WHEEL" = "1" ] && [ "$WHEEL_SESSION" = "0" ] && [ "$PROBE_WHEEL_SEEN_ON" = "0" ]; then
-                        log_rc "WHEEL: cold remote climate -> pulsing steering wheel heater ON (0x04CA)"
-                        wheel_pulse
-                        WHEEL_SESSION=1
-                        WANT_WHEEL=0
-                    fi
-                    if [ "$SEAT_TARGET" != "off" ]; then
-                        seats_apply_state "$SEAT_TARGET"
-                        ST_MEM="sent"; echo "sent" > "$ST"
-                        ST_SENT_TS=$(now_s)
-                        echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
-                        SEAT_SESSION=1
+            else
+                if [ "$REQ_SEEN" = "1" ] && [ "$REQ_NEED_TEMP" = "1" ] && [ "$HAS_TEMP" = "0" ]; then
+                    [ "$NO_TX" = "0" ] && log_rc "HVAC: re-probing outside temperature after IGN3/MCAN wakeup (DoorState[0])"
+                    evaluate_remote_request "doorstate_wakeup"
+                fi
+                clear_pending_req
+                if [ "$ST_MEM" = "want" ]; then
+                    if [ "$NO_TX" = "0" ]; then
+                        if [ "$HVAC_OVERRIDE_WANT" = "vent_only" ]; then
+                            # Wait 5s after DoorState[0] when overriding Max Heating so TmsRemoteApp's
+                            # RemoteServiceSendHeating[1] (0x04A2 d2=0x5f) and +4s MakeThreadTimer(4)
+                            # TMU11 [3 9b] hold frame (10 1a 00 01 00 00 00 00) finish before we cancel
+                            # Front Defrost, Rear Defogger, Heated Steering Wheel, and HI setpoint (#24).
+                            [ "$SMART_FROM_MAX_HEAT" = "1" ] && sleep_s 5
+                            apply_vent_only_hvac 1
+                            HVAC_OVERRIDE_APPLIED=1
+                        elif [ "$HVAC_OVERRIDE_WANT" = "recirc_only" ]; then
+                            apply_recirc_override
+                            HVAC_OVERRIDE_APPLIED=1
+                        fi
+                        if [ "$WANT_WHEEL" = "1" ] && [ "$WHEEL_SESSION" = "0" ] && [ "$PROBE_WHEEL_SEEN_ON" = "0" ]; then
+                            log_rc "WHEEL: cold remote climate -> pulsing steering wheel heater ON (0x04CA)"
+                            wheel_pulse
+                            WHEEL_SESSION=1
+                            WANT_WHEEL=0
+                        fi
+                        if [ "$SEAT_TARGET" != "off" ]; then
+                            seats_apply_state "$SEAT_TARGET"
+                            ST_MEM="sent"; echo "sent" > "$ST"
+                            ST_SENT_TS=$(now_s)
+                            echo "$ST_SENT_TS" > "$ST_TS" 2>/dev/null || true
+                            SEAT_SESSION=1
+                        else
+                            ST_MEM="idle"; echo "idle" > "$ST"
+                        fi
                     else
                         ST_MEM="idle"; echo "idle" > "$ST"
                     fi
-                else
-                    ST_MEM="idle"; echo "idle" > "$ST"
                 fi
             fi
             ;;
@@ -1254,6 +1337,7 @@ process_line() {
                 WHEEL_SESSION=0
                 HVAC_OVERRIDE_WANT="none"
                 HVAC_OVERRIDE_APPLIED=0
+                clear_pending_req
             elif [ "$_i3" = "1" ]; then
                 CAR_ON=0
                 if [ "$IGN3_WAS_ON" = "0" ]; then
@@ -1320,6 +1404,7 @@ process_line() {
                         WHEEL_SESSION=0
                         HVAC_OVERRIDE_WANT="none"
                         HVAC_OVERRIDE_APPLIED=0
+                        clear_pending_req
                         SESSION_START_TS=0
                     fi
                 fi
@@ -1719,6 +1804,7 @@ case "${1:-seatstate}" in
         load_conf
         ST_MEM=$(cat "$ST" 2>/dev/null || echo "idle")
         [ -f "$ST_TS" ] && ST_SENT_TS=$(cat "$ST_TS" 2>/dev/null || echo 0)
+        load_pending_req
         scan_dlt
         act_on_lines
         ;;

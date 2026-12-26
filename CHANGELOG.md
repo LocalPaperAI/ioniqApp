@@ -4,6 +4,27 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.20] — 2026-12-26 — Cluster-Matched Outside Temperature & Post-Startup Override Timing for `Smart` Summer Vent-Only (`#24`)
+
+- **Matches instrument-cluster outside temperature (`15 °C` on dashboard vs `14.0 °C` raw HVAC thermistor) for `Smart` Vent-Only and `Auto °C` Seat Heating/Cooling (`#24`, reported with logs by `@MMMZZZZ`):**
+  - On E-GMP vehicles (`IONIQ 5`, `IONIQ 6`, `EV6`), the instrument cluster displays rounded/damped integer outside temperature (`CLU_02` `0x226` / `0x08822501`), while the HVAC controller's raw bumper thermistor (`DATC_04` `0x31C` / `0x0C431A02`) often reads `0.5 °C – 1.0 °C` lower (for example **`15 °C`** on the cluster while `DATC` reports **`14.0 °C`**).
+  - **IONIQ Tools** now prefers the cluster's displayed integer `°C` whenever it agrees within `2 °C` of the live HVAC sensor — and caches the last live cluster reading in RAM for 30 minutes across `IGN OFF → Bluelink Remote Start` when the cluster screen is dark — so setting a threshold to match the `°C` shown on your dashboard works as expected both on ignition and over Bluelink.
+- **Waits for Bluelink's 4-second Max-Heating startup sequence & sleeping-car CAN wakeup before applying `Smart` Vent-Only (`#24`):**
+  - If Bluelink's command arrives while the car's CAN bus is still waking up (`IGN3 = 0`), **Remote Climate** now automatically re-probes live outside temperature once `IGN3` closes (`DoorState[0]`).
+  - Increases the post-wakeup settle before `Smart` Vent-Only cancels Max Heating from `2 s` to **`5 s`** so `TmsRemoteApp`'s `+4 s` C-CAN hold frame (`0x039B`), rear defogger relay, and steering wheel heater have completely finished latching before Vent-Only cancels defrost/defogger/wheel heat and switches to fresh-air cabin ventilation + seat cooling.
+- **Preserves `Auto` Split-View-aware CarPlay dock when toggling CarPlay Ultra climate permissions (`addioCable#74`):**
+  - Tapping **View / Temp Only / Full Control** while **CarPlay Dock Position** is set to **Auto** now writes `0` (Split-View-aware Auto dock) instead of forcing `1` (Bottom dock).
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-autoheat.c`: `can_snapshot_finalize()` prefers `CLU_02` (`0x226` / `0x08822501`) over `DATC_04` (`0x31C` / `0x0C431A02`) when `|temp_226 - temp_31c| <= 2.0` (falling back to live `0x31C` if `0x226` is absent or diverges `> 2.0 °C`); `prime_and_read_can_snapshot()` waits up to `850 ms` for `0x226` and saves/applies `/run/ioniqapp/autoheat.clu_temp` (`CLU_CACHE_EXPIRE_MS = 1800000 ms`); `cmd_watch()` attaches a non-blocking kernel-filtered `PF_CAN` socket (`CAN_RAW_FILTER` on `0x226` / `0x08822501`, matching both standard and MICOM SPI `CAN_EFF_FLAG` frames) to keep `autoheat.clu_temp` fresh during drives; `cmd_probe()` appends `has_31c`, `temp_31c`, `has_226`, `temp_226`, and `clu_cached`. Covered in `--selftest`.
+- `backend/ioniq-rclimate.sh`, `tests/rclimate.sh`: Extracts `evaluate_remote_request()`, re-probes outside temperature on `DoorState[0]` whenever `Center Receive Data` ran before `IGN3[1]` woke CAN (`HAS_TEMP=0`), logs explicit `Smart Vent-Only` trigger/skip reasons with raw probe metadata in `remote-climate.log`, and waits `5 s` after `DoorState[0]` before `apply_vent_only_hvac 1` so `TmsRemoteApp`'s `+4 s` `MakeThreadTimer(4)` `TMU11 [3 9b]` hold frame (`10 1a 00 01 00 00 00 00`) never overwrites the Vent-Only M-CAN pulses.
+- `backend/ioniqapp-ctl.sh`: `cmd_carplay_ultra()` writes `0` to `/run/iap2bt/cpaac.dock` when `/rw_data/om/iap2/dock.conf` is unset/`0`/`auto`.
+</details>
+
+---
+
 ## [v2.8.19] — 2026-12-26 — Corrected `Smart` Summer Vent-Only Trigger (`#24`), CarPlay Square Corners Handshake Fix (`addioCable#74`), and Rear Seat `Med °C` Threshold Fix
 
 - **Fixes `Smart` mode in Summer Vent-Only Climatization to repurpose Bluelink "Max Heating" only in warm weather (`#24`, clarified by `@MMMZZZZ`):**
