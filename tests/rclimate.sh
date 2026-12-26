@@ -373,4 +373,28 @@ case "$LIVE_OLD" in
     *) fail "expected non-mock outdated_addiocable refusal, got: $LIVE_OLD" ;;
 esac
 
+# 12. IONIQ 6 non-Bluelink can0 12V fallback in ioniq-evpanel.sh (#28: slotICU_BS2SoC DLT + ev-12v-soc bridge)
+cp "$ROOT/backend/ioniq-evpanel.sh" "$BASE/bin/"
+mkdir -p "$TMP/dlt_ev" "$TMP/ev_tmp" "$TMP/ev_box" "$TMP/ev_br"
+cat > "$TMP/dlt_ev/dlt_offlinetrace.20261226_120000.dlt" <<'EOF'
+[AppHome][101][void QCANControllerListener::debugCANFrame(const SQCanFrame*)][1200] CAN ID: 0x0bc2fa02, Data: 00 00 10 00 00 00 00 96
+[AppHome][101][void QCANControllerListener::debugCANFrame(const SQCanFrame*)][1201] CAN ID: 0x09425502, Data: 00 00 00 23 00 00 00 00
+[AppHome][101][void AppHomeModel::slotICU_BS2SoC(int)][13937] 86
+EOF
+EV_OUT1=$(IONIQAPP_MOCK=0 IONIQAPP_DLTDIR="$TMP/dlt_ev" IONIQAPP_BRIDGE_RUN="$TMP/ev_br" \
+    IONIQ_EVSTATS_TMP="$TMP/ev_tmp" IONIQ_PANELBOX="$TMP/ev_box" \
+    /bin/sh "$BASE/bin/ioniq-evpanel.sh" keeper >/dev/null 2>&1 || true; cat "$TMP/ev_tmp/line" 2>/dev/null || echo "")
+case "$EV_OUT1" in
+    *'soc=75'*'elw=350'*'b12=86'*) ;;
+    *) fail "expected slotICU_BS2SoC b12=86 in ioniq-evpanel.sh line, got: $EV_OUT1" ;;
+esac
+printf '88\n' > "$TMP/ev_br/ev-12v-soc"
+EV_GET=$(IONIQAPP_MOCK=0 IONIQAPP_DLTDIR="$TMP/dlt_ev" IONIQAPP_BRIDGE_RUN="$TMP/ev_br" \
+    IONIQ_EVSTATS_TMP="$TMP/ev_tmp" IONIQ_PANELBOX="$TMP/ev_box" \
+    /bin/sh "$BASE/bin/ioniq-evpanel.sh" get)
+case "$EV_GET" in
+    *'b12=88'*) ;;
+    *) fail "expected bridge ev-12v-soc b12=88 in ioniq-evpanel.sh get, got: $EV_GET" ;;
+esac
+
 echo "rclimate + autoproj: ok"

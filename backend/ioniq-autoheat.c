@@ -2820,6 +2820,174 @@ static int cmd_watch(void) {
 }
 
 /* ============================================================================
+ * Raw SocketCAN ID Inventory (`candump [secs]`, #28)
+ * ============================================================================ */
+
+#define CANDUMP_MAX_IDS 256
+
+typedef struct {
+    int ifindex;
+    uint32_t raw_id;
+    uint8_t dlc;
+    uint32_t count;
+    uint8_t first[8];
+    uint8_t last[8];
+    uint8_t minb[8];
+    uint8_t maxb[8];
+} CanIdStat;
+
+static int can_id_needs_payload_redact(uint32_t raw_id) {
+    uint32_t id = raw_id & 0x1FFFFFFFu;
+    /* Redact CAN-TP navigation street-name frames (0x6E7, 0x49B) and OBD/UDS (0x7DF, 0x7E0..0x7EF) */
+    if (id == 0x6E7u || id == 0x49Bu || id == 0x7DFu || (id >= 0x7E0u && id <= 0x7EFu)) {
+        return 1;
+    }
+    return 0;
+}
+
+static void candump_record_stat(CanIdStat *tab, int max_n, int *cur_n,
+                                int ifindex, uint32_t raw_id, uint8_t dlc, const uint8_t *data) {
+    uint8_t clen = dlc > 8 ? 8 : dlc;
+    for (int i = 0; i < *cur_n; i++) {
+        if (tab[i].ifindex == ifindex && tab[i].raw_id == raw_id) {
+            tab[i].count++;
+            if (clen > tab[i].dlc) tab[i].dlc = clen;
+            memset(tab[i].last, 0, 8);
+            for (uint8_t b = 0; b < clen; b++) {
+                tab[i].last[b] = data[b];
+                if (data[b] < tab[i].minb[b]) tab[i].minb[b] = data[b];
+                if (data[b] > tab[i].maxb[b]) tab[i].maxb[b] = data[b];
+            }
+            return;
+        }
+    }
+    if (*cur_n >= max_n) return;
+    CanIdStat *st = &tab[(*cur_n)++];
+    memset(st, 0, sizeof(*st));
+    st->ifindex = ifindex;
+    st->raw_id = raw_id;
+    st->dlc = clen;
+    st->count = 1;
+    for (uint8_t b = 0; b < clen; b++) {
+        st->first[b] = data[b];
+        st->last[b] = data[b];
+        st->minb[b] = data[b];
+        st->maxb[b] = data[b];
+    }
+}
+
+#ifdef __linux__
+static int cmp_can_id_stat(const void *a, const void *b) {
+    const CanIdStat *sa = (const CanIdStat *)a;
+    const CanIdStat *sb = (const CanIdStat *)b;
+    if (sa->ifindex != sb->ifindex) return (sa->ifindex < sb->ifindex) ? -1 : 1;
+    uint32_t ida = sa->raw_id & 0x1FFFFFFFu;
+    uint32_t idb = sb->raw_id & 0x1FFFFFFFu;
+    if (ida != idb) return (ida < idb) ? -1 : 1;
+    return (sa->raw_id < sb->raw_id) ? -1 : (sa->raw_id > sb->raw_id ? 1 : 0);
+}
+#endif
+
+static int cmd_candump(int secs) {
+    if (secs < 1) secs = 3;
+    if (secs > 30) secs = 30;
+#ifdef __linux__
+    int s = open_live_can_socket();
+    if (s < 0) {
+        printf("# Raw SocketCAN unavailable (err=%d)\n", -s);
+        return 0;
+    }
+#ifdef CAN_RAW_FD_FRAMES
+    int en_fd = 1;
+    (void)setsockopt(s, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &en_fd, sizeof(en_fd));
+#endif
+
+    static CanIdStat stats[CANDUMP_MAX_IDS];
+    int n_ids = 0;
+    uint32_t total_frames = 0;
+    int64_t deadline = monotonic_ms() + (int64_t)secs * 1000;
+
+    for (;;) {
+        int64_t now = monotonic_ms();
+        if (now >= deadline) break;
+        int wait_ms = (int)(deadline - now);
+        if (wait_ms > 250) wait_ms = 250;
+
+        struct pollfd pfd;
+        pfd.fd = s;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr <= 0) continue;
+
+        for (;;) {
+            uint8_t raw_buf[72];
+            struct sockaddr_can raddr;
+            socklen_t rlen = sizeof(raddr);
+            memset(&raddr, 0, sizeof(raddr));
+            ssize_t n = recvfrom(s, raw_buf, sizeof(raw_buf), MSG_DONTWAIT,
+                                 (struct sockaddr *)&raddr, &rlen);
+            if (n < (ssize_t)sizeof(struct can_frame)) break;
+
+            uint32_t cid = 0;
+            memcpy(&cid, raw_buf, sizeof(cid));
+            if (cid & (CAN_RTR_FLAG | CAN_ERR_FLAG)) continue;
+            uint8_t dlc = raw_buf[4];
+            if (dlc > 8) dlc = 8;
+            total_frames++;
+            candump_record_stat(stats, CANDUMP_MAX_IDS, &n_ids,
+                                raddr.can_ifindex, cid, dlc, raw_buf + 8);
+        }
+    }
+    close(s);
+
+    if (n_ids > 1) {
+        qsort(stats, (size_t)n_ids, sizeof(stats[0]), cmp_can_id_stat);
+    }
+
+    printf("# Raw SocketCAN inventory (%ds, %u frames, %d unique IDs)\n",
+           secs, total_frames, n_ids);
+    for (int i = 0; i < n_ids; i++) {
+        const CanIdStat *st = &stats[i];
+        char ifname[IF_NAMESIZE];
+        memset(ifname, 0, sizeof(ifname));
+        if (!if_indextoname((unsigned int)st->ifindex, ifname)) {
+            snprintf(ifname, sizeof(ifname), "if%d", st->ifindex);
+        }
+        uint32_t clean_id = st->raw_id & 0x1FFFFFFFu;
+        const char *flag = (st->raw_id & CAN_EFF_FLAG) ? "EFF" : "SFF";
+        if (can_id_needs_payload_redact(st->raw_id)) {
+            printf("%-5s 0x%08X %s dlc=%u n=%-5u <CANTP/UDS-REDACTED>\n",
+                   ifname, clean_id, flag, (unsigned)st->dlc, st->count);
+            continue;
+        }
+        printf("%-5s 0x%08X %s dlc=%u n=%-5u first=[",
+               ifname, clean_id, flag, (unsigned)st->dlc, st->count);
+        for (uint8_t b = 0; b < st->dlc; b++) {
+            printf("%s%02x", b ? " " : "", st->first[b]);
+        }
+        printf("] last=[");
+        for (uint8_t b = 0; b < st->dlc; b++) {
+            printf("%s%02x", b ? " " : "", st->last[b]);
+        }
+        printf("] range=[");
+        for (uint8_t b = 0; b < st->dlc; b++) {
+            if (st->minb[b] == st->maxb[b]) {
+                printf("%s%02x", b ? " " : "", st->minb[b]);
+            } else {
+                printf("%s%02x..%02x", b ? " " : "", st->minb[b], st->maxb[b]);
+            }
+        }
+        printf("]\n");
+    }
+    return 0;
+#else
+    printf("# Raw SocketCAN not available on non-Linux host (%ds)\n", secs);
+    return 0;
+#endif
+}
+
+/* ============================================================================
  * Built-In Deterministic Self-Test (`--selftest`)
  * ============================================================================ */
 
@@ -3152,6 +3320,21 @@ static int run_selftest(void) {
         CHECK(s_datc.ac_seen && s_datc.ac_on == 0, "0x382 AC=0");
         CHECK(s_datc.recirc_seen && s_datc.recirc_on == 1, "0x382 Recirc=1");
 
+        /* Verify raw SocketCAN inventory privacy redaction & range tracker (#28) */
+        CHECK(can_id_needs_payload_redact(0x6E7u) == 1, "redact 0x6E7 CAN-TP road name");
+        CHECK(can_id_needs_payload_redact(0x49Bu) == 1, "redact 0x49B 2D CAN-TP road name");
+        CHECK(can_id_needs_payload_redact(0x7E8u) == 1, "redact 0x7E8 UDS OBD response");
+        CHECK(can_id_needs_payload_redact(0x410u) == 0, "keep 0x410 ICU 12V SoC");
+        CHECK(can_id_needs_payload_redact(0x09425502u) == 0, "keep 0x09425502 LDC 100ms");
+        CanIdStat st_tab[4];
+        int st_n = 0;
+        uint8_t d_a[8] = { 0, 0, 84, 0x23, 0, 0, 0, 0 };
+        uint8_t d_b[8] = { 0, 0, 86, 0x25, 0, 0, 0, 0 };
+        candump_record_stat(st_tab, 4, &st_n, 2, 0x80000410u, 8, d_a);
+        candump_record_stat(st_tab, 4, &st_n, 2, 0x80000410u, 8, d_b);
+        CHECK(st_n == 1 && st_tab[0].count == 2 && st_tab[0].minb[2] == 84 && st_tab[0].maxb[2] == 86,
+              "candump_record_stat aggregates min/max per byte");
+
         char dp[PATH_MAX];
         snprintf(dp, sizeof(dp), "%s/autoheat.doors", test_rd);
         unlink(dp);
@@ -3174,12 +3357,16 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "probe") == 0) {
         return cmd_probe();
     }
+    if (strcmp(cmd, "candump") == 0) {
+        int secs = (argc > 2) ? atoi(argv[2]) : 3;
+        return cmd_candump(secs);
+    }
     if (strcmp(cmd, "trigger") == 0) {
         return cmd_trigger((argc > 2) ? argv[2] : "manual_test");
     }
     if (strcmp(cmd, "watch") == 0) {
         return cmd_watch();
     }
-    fprintf(stderr, "Usage: %s {watch|trigger [reason]|probe|--selftest}\n", argv[0]);
+    fprintf(stderr, "Usage: %s {watch|trigger [reason]|probe|candump [secs]|--selftest}\n", argv[0]);
     return 2;
 }

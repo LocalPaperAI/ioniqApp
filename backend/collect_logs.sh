@@ -611,6 +611,10 @@ redact_file() {
         ip -s -details link show can2 2>&1 || true
         [ -r /proc/net/can/stats ] && { echo "-- /proc/net/can/stats --"; cat /proc/net/can/stats 2>&1 || true; }
     }
+    if [ -x "$RW_IQ/bin/ioniq-autoheat" ] && [ "${IONIQAPP_MOCK:-0}" != "1" ]; then
+        echo "-- Raw SocketCAN 3s ID Inventory (ioniq-autoheat candump 3) --"
+        "$RW_IQ/bin/ioniq-autoheat" candump 3 2>&1 || true
+    fi
     echo ""
 
     echo "== Systemd Services =="

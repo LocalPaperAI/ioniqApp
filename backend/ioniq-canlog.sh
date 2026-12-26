@@ -103,6 +103,9 @@ do_pass() {
                 } else if (index($0, "onCAN_data_received")) {
                     s = after(after(after($0, "onCAN_data_received"), "]["), "] "); sub(/\]$/, "", s)
                     print t "  SIG  " s
+                } else if (index($0, "slotICU_BS2SoC(int)")) {
+                    s = after($0, "slotICU_BS2SoC(int)"); sub(/.*\] */, "", s); sub(/[\]"\r\n]+$/, "", s)
+                    print t "  SIG  ICU_BS2SoC=" s "%"
                 }
             }
             END { print m > ENVIRON["IQ_MAXF"] }
@@ -210,6 +213,9 @@ case "${1:-state}" in
         CAP=$(cat "$CUR" 2>/dev/null || echo "")
         if [ -n "$CAP" ] && [ -f "$CAP" ]; then
             do_pass
+            if [ -x "${0%/*}/ioniq-autoheat" ] && [ "${IONIQAPP_MOCK:-0}" != "1" ]; then
+                "${0%/*}/ioniq-autoheat" candump 3 >> "$CAP" 2>/dev/null || true
+            fi
             printf '%s  MARK logging stopped\n' "$(date '+%H:%M:%S' 2>/dev/null || echo 00:00:00)" >> "$CAP"
             build_summary
             write_view "stopped $(date '+%H:%M:%S' 2>/dev/null || echo 0)" "$SUMF"

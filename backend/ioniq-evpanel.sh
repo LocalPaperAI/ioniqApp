@@ -57,10 +57,10 @@ fallback_soc() {
     return 1
 }
 
-# Values from the addioCable bridge that the IONIQ 6 only sends on can1, which is not in the DLT trace:
-# 12V battery voltage, the warmest part of the battery and the battery heater power
+# Values from the addioCable bridge that the IONIQ 6 only sends on can1 (or raw SocketCAN can0),
+# which are not in DLT debugCANFrame lines: 12V voltage, 12V SoC %, max battery temp, heater power
 bridge_vals() {
-    for _bv in v12:ev-12v tmax:ev-temp-max heat:ev-heater; do
+    for _bv in v12:ev-12v b12:ev-12v-soc tmax:ev-temp-max heat:ev-heater; do
         _bf="$BR/${_bv#*:}"
         [ -s "$_bf" ] || continue
         _av=$(tr -d '\r\n ' 2>/dev/null < "$_bf" || echo "")
@@ -101,7 +101,7 @@ frames() {
 one() {
     a=${1%.dlt}; b=${2%.*}
     echo "F $1 ${a##*.} ${b##*.}"
-    tr -c ' -~' '\n' < "$DLT/$1" 2>/dev/null | grep -F 'CAN ID: 0x'
+    tr -c ' -~' '\n' < "$DLT/$1" 2>/dev/null | grep -E 'CAN ID: 0x|slotICU_BS2SoC\(int\)'
 }
 
 # BusyBox 1.23.2 safe awk (NO `awk -v`, NO space before `(` in function calls!)
@@ -125,6 +125,12 @@ digest() {
             if (cur != "") { V["file"] = cur; V["seen"] = n }
         }
         function frame(s,  id, b, v, i){
+            if (index(s, "slotICU_BS2SoC(int)")) {
+                v = s; sub(/.*slotICU_BS2SoC\(int\)/, "", v); sub(/.*\]/, "", v)
+                sub(/^[^0-9]+/, "", v); sub(/[^0-9].*/, "", v)
+                if (v != "" && v + 0 >= 1 && v + 0 <= 100) put("b12", v + 0)
+                return
+            }
             id = tolower(s); sub(/.*can id: 0x0*/, "", id); sub(/,.*/, "", id)
             if (id == "") id = "0"
             if (!(id in WANT)) return
@@ -133,6 +139,7 @@ digest() {
             if (split(s, b, " ") < 8 || length(b[8]) != 2) return
             for (i = 1; i <= 8; i++) b[i] = hx(b[i])
             if (id == "2fc" || id == "bc2fa02") {
+                if (id == "bc2fa02" && b[7] >= 60 && b[7] <= 160 && !("v12_ldc" in V)) put("v12", sprintf("%.1f", b[7] / 10))
                 if (b[8] > 0 && b[8] <= 200) {
                     put("soc", b[8] / 2)
                     # bc2fa02 is only checked on an IONIQ 6: skip a 0 that does not follow a temp near 0
@@ -169,7 +176,10 @@ digest() {
             else if (id == "258") used("el", b[1] * 10)
             else if (id == "25d") { put("htw", b[3] * 100); used("ht", b[4] * 100) }
             else if (id == "92")  put("clw", (int(b[5] / 16) + (b[6] % 64) * 16) * 20)
-            else if (id == "257") put("elw", b[4] * 10)
+            else if (id == "257") {
+                put("elw", b[4] * 10)
+                if (b[2] >= 60 && b[2] <= 160) { V["v12_ldc"] = 1; put("v12", sprintf("%.1f", b[2] / 10)) }
+            }
             else if (id == "382") put("bcw", b[8] * 40)
             else if (id == "326" || id == "c832501") V["st"] = (b[5] % 4 > 0 || int(b[4] / 4) % 4 > 0)
             else if (id == "2b7" || id == "ac2b502") {
@@ -193,7 +203,7 @@ digest() {
             else if (id == "333") { if (b[8] > 0 && b[8] <= 200) V["sac"] = b[8] / 2 }
             else if (id == "334") { if (b[1] > 0 && b[1] <= 200) V["sdc"] = b[1] / 2 }
             else if (id == "1f8") V["lac"] = b[6] + b[7] * 256
-            else if (id == "410") put("b12", b[3])
+            else if (id == "410") { if (b[3] >= 1 && b[3] <= 100) put("b12", b[3]) }
         }
         function used(k, v,  d){
             if ((k in V) && tm - A[k] < 900 && !(V["st"] + 0 || V["dc"] + 0)) {
@@ -252,7 +262,7 @@ digest() {
         { L[++n] = $0 }
         END {
             line = "scan=" ENVIRON["SCAN"]
-            m = split("soc temp e kw clw elw bcw htw odo drv reg cl el bc ht b12 range more ot avg ldr", K, " ")
+            m = split("soc temp e kw clw elw bcw htw odo drv reg cl el bc ht v12 b12 range more ot avg ldr", K, " ")
             for (i = 1; i <= m; i++) if (K[i] in V) out(K[i], V[K[i]])
             if ("temp" in A) out("tage", now - A["temp"])
             if ("e" in A) out("eage", now - A["e"])

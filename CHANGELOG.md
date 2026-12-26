@@ -4,6 +4,28 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.26] — 2026-12-26 — Non-Bluelink IONIQ 6 `can0` 12V Battery Fallback (`%`) & Built-In Raw SocketCAN Bus Inventory (`#28`)
+
+- **Adds automatic `can0` 12V battery (`%`) fallback on non-Bluelink IONIQ 6 trims where `can1` is unwired (`#28`, reported with CAN captures by `@formalistanbul`):**
+  - On non-Bluelink IONIQ 6 trims (such as Turkey), `can1` carries `0` packets and MICOM zeroes the `12V` voltage byte (`data[1]`) of `0x09425502` on `can0`.
+  - Firmware disassembly of `260820` `AppHomeScreen` (`onCAN_data_received3DHigh`) revealed that on 29-bit CAN-FD IONIQ 6 units, `AppHomeScreen` decodes 12V auxiliary battery charge (`%`) from 11-bit **`0x410` (`ICU_BS2SoC`)** without printing a `CAN ID: 0x410` line in DLT (instead logging `AppHomeModel::slotICU_BS2SoC(int)`).
+  - The Split-Screen EV Dashboard (`ioniq-evpanel.sh`) now parses `slotICU_BS2SoC(int)` directly from DLT and also accepts `/run/iap2bt/ev-12v-soc` from `addioCable v1.2.52+` raw SocketCAN `can0` (as well as any non-zero `0x0BC2FA02` byte 6 voltage), while continuing to show `12V` voltage in `V` whenever `can1` is active.
+- **Adds built-in Raw SocketCAN ID Inventory (`ioniq-autoheat candump`) to CAN Bus Logger & USB Bug Reports (`#28`):**
+  - Because Gen5W_L Linux does not include `candump`, **IONIQ Tools' CAN Bus Logger** previously only recorded the ~16 CAN IDs logged by Hyundai's UI in DLT.
+  - Stopping **CAN Bus Logger** or tapping **Export Logs to USB** now automatically appends a privacy-redacted 3-second **Raw SocketCAN ID Inventory** across `can0`/`can1`/`can2` (and you can also run `/rw_data/ioniqapp/bin/ioniq-autoheat candump 10` directly in **IONIQ Terminal**), listing every raw arbitration ID and per-byte `min..max` range on the physical bus.
+
+<details>
+<summary>Technical details</summary>
+
+- `backend/ioniq-evpanel.sh`, `tests/rclimate.sh`:
+  - `one()` and `digest()` now extract `slotICU_BS2SoC(int)` lines emitted by `AppHomeScreen::onCAN_data_received3DHigh` (`0x9432d9` -> `0x719195`, validating `1..100 %` into `b12`), clamp raw `0x410` `b[3]` to `1..100`, extract non-zero `v12` (`6.0..16.0 V`) from `0x257` / `0x09425502` `b[2]` or `0x0bc2fa02` `b[7]`, and read `b12:ev-12v-soc` in `bridge_vals()`.
+- `backend/ioniq-autoheat.c`, `backend/ioniq-canlog.sh`, `backend/collect_logs.sh`:
+  - Adds `cmd_candump(int secs)` (`1..30 s`, default `3 s`) using `PF_CAN` / `SOCK_RAW` (`CAN_RAW_FD_FRAMES` enabled, `ifindex=0`) with per-`(ifindex, raw_id)` `first`/`last`/`min..max` byte aggregation and automatic payload redaction on CAN-TP street-name (`0x6E7`, `0x49B`) and OBD/UDS (`0x7DF`, `0x7E0..0x7EF`) IDs.
+  - Appends `ioniq-autoheat candump 3` to `collect_logs.sh` (`ioniqApp-bugreport.txt`) and `ioniq-canlog.sh off`, plus `SIG  ICU_BS2SoC=<pct>%` decoding in `ioniq-canlog.sh`.
+</details>
+
+---
+
 ## [v2.8.25] — 2026-12-26 — Fix `IONIQ Control` Showing "Service Offline" / All Switches Appearing Off When `addioCable` Is Installed (`#20`, `#29`)
 
 - **Fixes `IONIQ Control` displaying *"Service offline"* and showing all toggles in their default OFF state on `v2.8.22`–`v2.8.24` (`#20`, `#29`, reported with screenshots and logs by `@blfarkas` and `@laserranger3000`):**
