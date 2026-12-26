@@ -5,6 +5,7 @@
 .import "lang_sv.js" as Sv
 .import "lang_tr.js" as Tr
 .import "lang_pl.js" as Pl
+.import "lang_es.js" as Es
 
 // To add a language: create ui/lang_<code>.js and backend/lang_<code>.txt, then
 // add an .import above, an entry in `languages` and one in `catalogs`.
@@ -18,11 +19,12 @@ var languages = [
     { code: "de", name: "Deutsch",  hint: "German" },
     { code: "sv", name: "Svenska",  hint: "Swedish" },
     { code: "tr", name: "Türkçe",   hint: "Turkish" },
-    { code: "pl", name: "Polski",   hint: "Polish" }
+    { code: "pl", name: "Polski",   hint: "Polish" },
+    { code: "es", name: "Español",  hint: "Spanish" }
 ];
 
 // English has no catalog: the text passed to tr() is the English text
-var catalogs = { it: It.strings, fr: Fr.strings, de: De.strings, sv: Sv.strings, tr: Tr.strings, pl: Pl.strings };
+var catalogs = { it: It.strings, fr: Fr.strings, de: De.strings, sv: Sv.strings, tr: Tr.strings, pl: Pl.strings, es: Es.strings };
 
 function isSupported(code) {
     for (var i = 0; i < languages.length; i++) {

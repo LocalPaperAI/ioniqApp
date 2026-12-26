@@ -4,6 +4,21 @@ All notable updates to **IONIQ Tools (`ioniqApp`)** are listed below in plain la
 
 ---
 
+## [v2.8.30] — 2026-12-26 — Spanish (`Español`) Language Support (`#34`)
+
+- **Spanish (`Español`) language support (`#34`, contributed by `@zako-devops`):**
+  - **IONIQ Control**, the **Live EV Split-Screen Dashboard**, the on-screen touch keyboard, and native Hyundai system pop-ups can now be switched instantly to **Español** (`Settings → Language`, persisted across reboots and automatically shared with `addioCable` CarPlay's **Vehicle / Car Page** and **Car Notices**).
+  - With 8 languages now available (`English`, `Italiano`, `Français`, `Deutsch`, `Svenska`, `Türkçe`, `Polski`, `Español`), the 3-column Settings language grid displays every language cleanly on screen with zero scrolling.
+
+<details>
+<summary>Technical details</summary>
+
+- `ui/lang_es.js`, `backend/lang_es.txt`, `ui/I18n.js`, `README.md` (`#34`):
+  - Adds `618` Spanish UI strings and `131` Spanish backend/D-Bus toast strings (`i18n OK: de, en, es, fr, it, pl, sv, tr` via `scripts/check_i18n.py`) and registers `es` (`Español`) in `I18n.js`.
+</details>
+
+---
+
 ## [v2.8.29] — 2026-12-26 — Polish (`Polski`) Language Support & Faster Multi-Core Log Export (`#32`, `#33`)
 
 - **Polish (`Polski`) language support (`#32`, contributed by `@Adrixop95`):**
