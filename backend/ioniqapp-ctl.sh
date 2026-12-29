@@ -5120,6 +5120,12 @@ ensure_managed_mode() {
     else
         ip link set "$W" up 2>/dev/null || true
     fi
+    # addioCable sets scansuppress 1 for its hotspot and the chip keeps it after the AP stops: every scan then
+    # fails with BCME_EPERM (-26), seen here as -EAGAIN (-11). The next hotspot start sets it to 1 again.
+    if has_internal_brcm_wifi && command -v wl >/dev/null 2>&1; then
+        wl -i "$W" scansuppress 0 >/dev/null 2>&1 || true
+        log "client mode on $W: scansuppress=$(wl -i "$W" scansuppress 2>&1 | tr '\n' ' ')"
+    fi
 }
 
 # Stop live CarPlay AP + ap_keeper + iap2bt + dhcpd + dltkeeper + sniff + flight_watch WITHOUT touching libcpaac.so or /tmp/vbtd!

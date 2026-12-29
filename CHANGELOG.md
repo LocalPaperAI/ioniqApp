@@ -12,6 +12,7 @@ Notable changes to IONIQ Tools (`ioniqApp`), newest first.
 - An interrupted update no longer leaves a half-copied page, and "Installed" is only shown when IONIQ Tools will also start with the car (#134).
 - No request to restart the screen while CarPlay startup is stopped, no "Waiting for the picture" after stopping the bridge, and no false "saved" banner when a language, brand, vehicle type, or forgotten network failed to persist (#134).
 - **Tools & Logs → Logs & Export** has **Delete all**: removes every stored log and CAN recording of IONIQ Tools and addioCable, so the next report only has new ones. Drives, settings and the car's own logs stay.
+- **Wi-Fi scan** finds networks again after the CarPlay hotspot has run: `addioCable` sets `scansuppress 1` on the built-in Broadcom radio, which kept it after the hotspot stopped.
 
 ## v2.9.0-beta1 (2026-12-29)
 
