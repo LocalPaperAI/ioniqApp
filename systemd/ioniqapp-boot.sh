@@ -241,6 +241,15 @@ keep_running() {
         for _kw in ioniq-starkey.sh ioniq-autoproj.sh; do
             [ ! -x "$BASE/bin/$_kw" ] || /bin/sh "$BASE/bin/$_kw" ensure >/dev/null 2>&1 || true
         done
+        # Camera-alert watcher (stock AppNavi alive during CarPlay/AA) and the 24 h self-update check
+        if [ -x "$BASE/bin/ioniq-camnav.sh" ] && [ -f "$BASE/cam_nav" ]; then
+            if command -v setsid >/dev/null 2>&1; then
+                setsid /bin/sh "$BASE/bin/ioniq-camnav.sh" watch </dev/null >/dev/null 2>&1 &
+            else
+                nohup /bin/sh "$BASE/bin/ioniq-camnav.sh" watch </dev/null >/dev/null 2>&1 &
+            fi
+        fi
+        [ -x "$BASE/bin/ioniq-selfota.sh" ] && /bin/sh "$BASE/bin/ioniq-selfota.sh" maybe-auto >/dev/null 2>&1 || true
     done
 }
 stop_keeper() {
@@ -599,6 +608,23 @@ do_start() {
 
     has_ev_features && log "vehicle: electric features on" || log "vehicle: electric features off"
 
+    # Custom Boot Logo / Animation as early as possible: it is independent of the QML safety guard and
+    # races the head unit's own early-boot copy of /tmp/ani.mp4 - the sooner the bind exists, the safer.
+    # A bounded verify loop (boot_watch) re-asserts the mount and the /tmp/ani.mp4 copy afterwards.
+    [ -f "$BASE/mock" ] && export IONIQAPP_MOCK=1
+    if [ -x "$BASE/bin/ioniq-bootlogo.sh" ]; then
+        /bin/sh "$BASE/bin/ioniq-bootlogo.sh" boot_apply >> "$LOG" 2>&1 || true
+        # Only watch when a custom animation is actually selected
+        _bl_state=$(/bin/sh "$BASE/bin/ioniq-bootlogo.sh" state 2>/dev/null || echo stock)
+        if [ "$_bl_state" != "stock" ]; then
+            if command -v setsid >/dev/null 2>&1; then
+                setsid /bin/sh "$BASE/bin/ioniq-bootlogo.sh" boot_watch </dev/null >> "$LOG" 2>&1 &
+            else
+                nohup /bin/sh "$BASE/bin/ioniq-bootlogo.sh" boot_watch </dev/null >> "$LOG" 2>&1 &
+            fi
+        fi
+    fi
+
     for _a in "$BASE"/addons/*; do
         [ -d "$_a" ] || continue
         chmod 755 "$BASE/addons" "$_a" 2>/dev/null || true
@@ -705,12 +731,6 @@ do_start() {
         fi
         do_bind_fuelpanel || true
 
-        # Apply saved Custom Boot Logo / Animation BEFORE ApplicationLauncher starts ApplicationManager
-        [ -f "$BASE/mock" ] && export IONIQAPP_MOCK=1
-        if [ -x "$BASE/bin/ioniq-bootlogo.sh" ]; then
-            /bin/sh "$BASE/bin/ioniq-bootlogo.sh" boot_apply >> "$LOG" 2>&1 || true
-        fi
-
         # Own photos in place of built-in profile pictures, before the home screen and the clock load them
         photo_layer boot_apply
 
@@ -816,6 +836,13 @@ do_start() {
     [ -x "$BASE/bin/ioniq-starkey.sh" ] && /bin/sh "$BASE/bin/ioniq-starkey.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-rclimate.sh" ] && /bin/sh "$BASE/bin/ioniq-rclimate.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-sli.sh" ] && /bin/sh "$BASE/bin/ioniq-sli.sh" restart >/dev/null 2>&1 || true
+    if [ -x "$BASE/bin/ioniq-camnav.sh" ] && [ -f "$BASE/cam_nav" ]; then
+        if command -v setsid >/dev/null 2>&1; then
+            setsid /bin/sh "$BASE/bin/ioniq-camnav.sh" watch </dev/null >/dev/null 2>&1 &
+        else
+            nohup /bin/sh "$BASE/bin/ioniq-camnav.sh" watch </dev/null >/dev/null 2>&1 &
+        fi
+    fi
     [ -x "$BASE/bin/ioniq-autoheat.sh" ] && /bin/sh "$BASE/bin/ioniq-autoheat.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-autoproj.sh" ] && /bin/sh "$BASE/bin/ioniq-autoproj.sh" restart >/dev/null 2>&1 || true
     [ -x "$BASE/bin/ioniq-evpanel.sh" ] && /bin/sh "$BASE/bin/ioniq-evpanel.sh" restart >/dev/null 2>&1 || true
@@ -851,7 +878,7 @@ do_stop() {
     pkill -9 -x ioniqtermd 2>/dev/null || true
 
     # Stop Tier 1/2 background watchers & active sessions cleanly
-    for _pf in /run/ioniqapp/ota.pgid /run/ioniqapp/starkey.pgid /run/ioniqapp/rclimate.pgid /run/ioniqapp/sli.pgid /run/ioniqapp/autoheat.pgid /run/ioniqapp/autoproj.pgid /run/ioniqapp/evpanel.pgid /run/ioniqapp/precond.pid /run/ioniqapp/radiolog.pid /run/ioniqapp/canlog.pid; do
+    for _pf in /run/ioniqapp/ota.pgid /run/ioniqapp/starkey.pgid /run/ioniqapp/rclimate.pgid /run/ioniqapp/sli.pgid /run/ioniqapp/camnav.pgid /run/ioniqapp/autoheat.pgid /run/ioniqapp/autoproj.pgid /run/ioniqapp/evpanel.pgid /run/ioniqapp/precond.pid /run/ioniqapp/radiolog.pid /run/ioniqapp/canlog.pid; do
         if [ -f "$_pf" ]; then
             _p=$(cat "$_pf" 2>/dev/null || echo "")
             [ -n "$_p" ] && { kill -TERM "-$_p" 2>/dev/null || kill "$_p" 2>/dev/null || true; }

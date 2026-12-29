@@ -1092,6 +1092,16 @@ static void handle_client(int cfd) {
         action = "bootlogo_set";
     } else if (strcmp(path, "/api/bootlogo/restore") == 0) {
         action = "bootlogo_restore";
+    } else if (strcmp(path, "/api/sli/3mode") == 0) {
+        action = "sli_3mode";
+    } else if (strcmp(path, "/api/camnav/set") == 0) {
+        action = "camnav_set";
+    } else if (strcmp(path, "/api/selfota/check") == 0) {
+        action = "selfota_check";
+    } else if (strcmp(path, "/api/selfota/install") == 0) {
+        action = "selfota_install";
+    } else if (strcmp(path, "/api/selfota/auto") == 0) {
+        action = "selfota_auto";
     } else if (strcmp(path, "/api/avatar/list") == 0) {
         action = "avatar_list"; requires_post = 0;
     } else if (strcmp(path, "/api/avatar/set") == 0) {

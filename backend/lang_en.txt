@@ -337,3 +337,15 @@ switch_phone_only_one=Only one phone paired.
 switch_phone_none=No paired phones found.
 switch_phone_busy=Phone switch already in progress.
 switch_phone_offline=Wireless bridge is not running.
+
+sli_3mode_on=3-mode ISLA (0x04AE) CAN fallback enabled for this car.
+sli_3mode_off=3-mode ISLA (0x04AE) CAN fallback disabled (auto-detection again).
+camnav_on=Speed camera alerts on: stock Navigation stays alive during CarPlay and Android Auto.
+camnav_off=Speed camera alerts off.
+setting_invalid=Invalid setting value.
+selfota_missing=Updater helper missing - reinstall IONIQ Tools.
+selfota_checking=Checking for updates over Wi-Fi...
+selfota_installing=Downloading and installing the update - the screen reloads by itself.
+selfota_auto_on=Daily update check over car Wi-Fi enabled.
+selfota_auto_off=Daily update check disabled.
+selfota_available=@APP@ %s is available - Settings, App update.

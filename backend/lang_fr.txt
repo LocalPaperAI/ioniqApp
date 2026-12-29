@@ -337,3 +337,15 @@ switch_phone_only_one=Un seul téléphone jumelé.
 switch_phone_none=Aucun téléphone jumelé trouvé.
 switch_phone_busy=Changement de téléphone déjà en cours.
 switch_phone_offline=Le pont sans fil n'est pas actif.
+
+sli_3mode_on=Repli CAN ISLA 3 modes (0x04AE) active pour cette voiture.
+sli_3mode_off=Repli CAN ISLA 3 modes (0x04AE) desactive (retour a la detection automatique).
+camnav_on=Alertes radars activees : la navigation d'origine reste active pendant CarPlay et Android Auto.
+camnav_off=Alertes radars desactivees.
+setting_invalid=Valeur de reglage invalide.
+selfota_missing=Utilitaire de mise a jour absent - reinstaller IONIQ Tools.
+selfota_checking=Recherche de mises a jour par Wi-Fi...
+selfota_installing=Telechargement et installation de la mise a jour - l'ecran se recharge tout seul.
+selfota_auto_on=Recherche quotidienne de mises a jour par le Wi-Fi de la voiture activee.
+selfota_auto_off=Recherche quotidienne de mises a jour desactivee.
+selfota_available=@APP@ %s disponible - Reglages, Mise a jour de l'appli.

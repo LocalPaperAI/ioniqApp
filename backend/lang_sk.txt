@@ -337,3 +337,15 @@ switch_phone_only_one=Spárovaný je iba jeden telefón.
 switch_phone_none=Nenašli sa žiadne spárované telefóny.
 switch_phone_busy=Prepínanie telefónu už prebieha.
 switch_phone_offline=Bezdrôtový most nie je spustený.
+
+sli_3mode_on=Zalozny kanal CAN ISLA 3-rezimovy (0x04AE) zapnuty pre toto auto.
+sli_3mode_off=Zalozny kanal CAN ISLA 3-rezimovy (0x04AE) vypnuty (znova automaticka detekcia).
+camnav_on=Upozornenia na radarove boxy zapnute: tovarna navigacia zostava aktivna pocas CarPlay a Android Auto.
+camnav_off=Upozornenia na radarove boxy vypnute.
+setting_invalid=Neplatna hodnota nastavenia.
+selfota_missing=Pomocnik aktualizacie chyba - znova nainstalujte IONIQ Tools.
+selfota_checking=Hladam aktualizacie cez Wi-Fi...
+selfota_installing=Sťahujem a instalujem aktualizaciu - obrazovka sa obnovi sama.
+selfota_auto_on=Cezdenna kontrola aktualizacii cez Wi-Fi auta zapnuta.
+selfota_auto_off=Cezdenna kontrola aktualizacii vypnuta.
+selfota_available=@APP@ %s je dostupne - Nastavenia, Aktualizacia aplikacie.

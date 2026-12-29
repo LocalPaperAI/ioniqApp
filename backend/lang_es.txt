@@ -337,3 +337,15 @@ switch_phone_only_one=Solo hay un teléfono emparejado.
 switch_phone_none=No se encontraron teléfonos emparejados.
 switch_phone_busy=Cambio de teléfono ya en curso.
 switch_phone_offline=El puente inalámbrico no está activo.
+
+sli_3mode_on=Respaldo CAN ISA de 3 modos (0x04AE) activado para este coche.
+sli_3mode_off=Respaldo CAN ISA de 3 modos (0x04AE) desactivado (de nuevo deteccion automatica).
+camnav_on=Alertas de radares activadas: la navegacion de serie sigue activa durante CarPlay y Android Auto.
+camnav_off=Alertas de radares desactivadas.
+setting_invalid=Valor de ajuste no valido.
+selfota_missing=Falta el auxiliar de actualizacion - reinstala IONIQ Tools.
+selfota_checking=Buscando actualizaciones por Wi-Fi...
+selfota_installing=Descargando e instalando la actualizacion - la pantalla se recarga sola.
+selfota_auto_on=Busqueda diaria de actualizaciones por el Wi-Fi del coche activada.
+selfota_auto_off=Busqueda diaria de actualizaciones desactivada.
+selfota_available=@APP@ %s disponible - Ajustes, Actualizacion de la app.

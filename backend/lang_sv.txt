@@ -337,3 +337,15 @@ switch_phone_only_one=Endast en telefon parad.
 switch_phone_none=Inga parade telefoner hittades.
 switch_phone_busy=Telefonbyte pågår redan.
 switch_phone_offline=Trådlös brygga körs inte.
+
+sli_3mode_on=Reserv-CAN for 3-lages ISLA (0x04AE) aktiverad for den har bilen.
+sli_3mode_off=Reserv-CAN for 3-lages ISLA (0x04AE) inaktiverad (automatisk igenkanning igen).
+camnav_on=Hastighetskameravarningar pa: fabriksnavigationen forblir aktiv under CarPlay och Android Auto.
+camnav_off=Hastighetskameravarningar av.
+setting_invalid=Ogiltigt installningsvarde.
+selfota_missing=Uppdaterarverktyg saknas - installera IONIQ Tools igen.
+selfota_checking=Soker efter uppdateringar over Wi-Fi...
+selfota_installing=Laddar ner och installerar uppdateringen - skermen laddar om av sig sjalv.
+selfota_auto_on=Daglig uppdateringskontroll over bilens Wi-Fi aktiverad.
+selfota_auto_off=Daglig uppdateringskontroll inaktiverad.
+selfota_available=@APP@ %s ar tillganglig - Installningar, Appuppdatering.

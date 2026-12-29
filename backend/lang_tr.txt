@@ -337,3 +337,15 @@ switch_phone_only_one=Yalnızca bir telefon eşleştirilmiş.
 switch_phone_none=Eşleştirilmiş telefon bulunamadı.
 switch_phone_busy=Telefon geçişi zaten sürüyor.
 switch_phone_offline=Kablosuz köprü çalışmıyor.
+
+sli_3mode_on=Bu araclar icin 3 modlu ISLA (0x04AE) CAN yedegi etkinlestirildi.
+sli_3mode_off=3 modlu ISLA (0x04AE) CAN yedegi devre disi (tekrar otomatik algilama).
+camnav_on=Hiz kamerasi uyarilari acik: CarPlay ve Android Auto sirasinda stok Navigasyon calismaya devam eder.
+camnav_off=Hiz kamerasi uyarilari kapali.
+setting_invalid=Gecersiz ayar degeri.
+selfota_missing=Guncelleme yardimcisi eksik - IONIQ Tools'i yeniden kurun.
+selfota_checking=Wi-Fi uzerinden guncellemeler araniyor...
+selfota_installing=Guncelleme indirilip kuruluyor - ekran kendiliginden yenilenir.
+selfota_auto_on=Arac Wi-Fi uzerinden gunluk guncelleme kontrolu acildi.
+selfota_auto_off=Gunluk guncelleme kontrolu kapatildi.
+selfota_available=@APP@ %s hazir - Ayarlar, Uygulama guncellemesi.

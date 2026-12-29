@@ -337,3 +337,15 @@ switch_phone_only_one=Nur ein Telefon gekoppelt.
 switch_phone_none=Keine gekoppelten Telefone gefunden.
 switch_phone_busy=Telefonwechsel läuft bereits.
 switch_phone_offline=Kabellose Brücke läuft nicht.
+
+sli_3mode_on=3-Modus-ISLA-0x04AE-CAN-Fallback fuer dieses Fahrzeug aktiviert.
+sli_3mode_off=3-Modus-ISLA-0x04AE-CAN-Fallback deaktiviert (wieder automatische Erkennung).
+camnav_on=Blitzeralarm an: Die serienmaessige Navigation bleibt waehrend CarPlay und Android Auto aktiv.
+camnav_off=Blitzeralarm aus.
+setting_invalid=Ungueltiger Einstellungswert.
+selfota_missing=Update-Hilfsprogramm fehlt - IONIQ Tools neu installieren.
+selfota_checking=Suche ueber WLAN nach Updates...
+selfota_installing=Update wird geladen und installiert - der Bildschirm laedt von selbst neu.
+selfota_auto_on=Taegliche Update-Suche ueber Fahrzeug-WLAN aktiviert.
+selfota_auto_off=Taegliche Update-Suche deaktiviert.
+selfota_available=@APP@ %s ist verfuegbar - Einstellungen, App-Update.

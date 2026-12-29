@@ -92,6 +92,8 @@ release: daemon termd qmlpatch autoheat carinfo avatar check-abi check-i18n icon
 	cp backend/ioniq-canlog.sh $(STAGE)/bin/ioniq-canlog.sh
 	cp backend/ioniq-radiolog.sh $(STAGE)/bin/ioniq-radiolog.sh
 	cp backend/ioniq-bootlogo.sh $(STAGE)/bin/ioniq-bootlogo.sh
+	cp backend/ioniq-camnav.sh $(STAGE)/bin/ioniq-camnav.sh
+	cp backend/ioniq-selfota.sh $(STAGE)/bin/ioniq-selfota.sh
 	cp backend/ioniq-avatar.sh $(STAGE)/bin/ioniq-avatar.sh
 	cp backend/ioniq-fastboot.sh $(STAGE)/bin/ioniq-fastboot.sh
 	cp backend/ioniq-autoproj.sh $(STAGE)/bin/ioniq-autoproj.sh

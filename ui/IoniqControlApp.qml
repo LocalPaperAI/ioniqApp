@@ -171,6 +171,40 @@ Rectangle {
     property string sliMode: "off"
     property bool sliWatcher: false
     property string sliLastEvent: "none"
+    property bool sliThreeMode: false
+    property bool camNavEnabled: false
+    property bool camNavWatcher: false
+    property string selfotaState: "idle"
+    property string selfotaCurrent: "unknown"
+    property string selfotaLatest: ""
+    property string selfotaDetail: ""
+    property bool selfotaAuto: false
+    property bool selfotaWaiting: false
+    property int selfotaWaits: 0
+    function sfStartWaiting() {
+        selfotaWaiting = true;
+        selfotaWaits = 0;
+    }
+    function selfotaStateSettled() {
+        return selfotaState === "idle" || selfotaState === "available" || selfotaState === "ready"
+            || selfotaState === "up_to_date" || selfotaState === "no_internet"
+            || selfotaState === "error" || selfotaState === "installed";
+    }
+    Timer {
+        id: selfotaPollTimer
+        interval: 3000
+        repeat: true
+        running: appRoot.visible && appRoot.currentTab === 6 && appRoot.selfotaWaiting
+        onTriggered: {
+            selfotaWaits += 1;
+            if (selfotaStateSettled() || selfotaWaits > 40) {
+                selfotaWaiting = false;
+                selfotaWaits = 0;
+                return;
+            }
+            if (!busy && !kbVisible) fetchStatus(false);
+        }
+    }
     property bool fawEnabled: false
     property string fawLastEvent: "none"
     property string lkaMode: "off"
@@ -706,6 +740,18 @@ Rectangle {
                 sliMode = d.sli.mode || "off";
                 sliWatcher = !!d.sli.watcher;
                 sliLastEvent = d.sli.last_event || "none";
+                sliThreeMode = !!d.sli.three_mode;
+            }
+            if (d.camnav) {
+                camNavEnabled = !!d.camnav.enabled;
+                camNavWatcher = !!d.camnav.watcher;
+            }
+            if (d.selfota) {
+                selfotaState = d.selfota.state || "idle";
+                selfotaCurrent = d.selfota.current || "unknown";
+                selfotaLatest = d.selfota.latest || "";
+                selfotaDetail = d.selfota.detail || "";
+                selfotaAuto = !!d.selfota.auto;
             }
             if (d.faw) {
                 fawEnabled = !!d.faw.enabled;
@@ -2399,6 +2445,40 @@ Rectangle {
                     { name: tr("CAN"), desc: tr("Sends direct CAN + OEM ISLA mode frames automatically on ignition.") }
                 ],
                 note: tr("Tap Test while the car is in READY mode to verify which method works best on your model year.")
+            };
+        }
+        if (key === "sli3mode") {
+            return {
+                title: tr("3-Mode ISLA CAN Fallback (0x04AE)"),
+                summary: tr("Lets the immediate SLI apply send the 3-mode ISLA CAN frame (0x04AE) on cars whose USM family is not auto-detected (for example Tucson NX4), so the cluster updates without waiting for a reboot."),
+                options: [
+                    { name: tr("Off"), desc: tr("CAN frames are refused on cars that are not confirmed yet; SLI still applies at the next ignition or reboot.") },
+                    { name: tr("On"), desc: tr("Sends the 0x04AE frame confirmed on a 2024 Elantra. Verify the cluster behavior on your car after enabling.") }
+                ],
+                note: tr("Only affects SLI mode OEM and CAN. Turn it off if your cluster behaves oddly.")
+            };
+        }
+        if (key === "camnav") {
+            return {
+                title: tr("Speed Camera Alerts (POI)"),
+                summary: tr("Keeps the stock Navigation app alive in the background while you drive with Apple CarPlay or Android Auto, so the cluster keeps showing speed camera warnings from the map data."),
+                options: [
+                    { name: tr("Off"), desc: tr("Camera alerts only appear while the stock Navigation is on the screen.") },
+                    { name: tr("On"), desc: tr("Relaunches Navigation in the background (it never takes over the screen) while a phone is projecting.") }
+                ],
+                note: tr("Camera data comes from the stock Navigation maps, so it cannot show cameras that only your phone app knows about.")
+            };
+        }
+        if (key === "selfota") {
+            return {
+                title: tr("App update"),
+                summary: tr("Checks IONIQ Tools updates over the car's own Wi-Fi internet and installs them live without a reboot. Downloads are verified against the bundle checksums, and the previous version is kept for rollback."),
+                options: [
+                    { name: tr("Check"), desc: tr("Asks the project's GitHub releases once. Needs car Wi-Fi with internet.") },
+                    { name: tr("Install"), desc: tr("Downloads the new version, verifies it and installs it the same way as the USB stick, then reloads the Home screen.") },
+                    { name: tr("Auto"), desc: tr("Checks once a day in the background when car Wi-Fi has internet and shows a pop-up when a new version exists.") }
+                ],
+                note: tr("Installing never touches Hyundai firmware files, and a failed install can be rolled back over SSH.")
             };
         }
         if (key === "faw") {
@@ -8177,6 +8257,158 @@ Rectangle {
                         }
                     }
 
+                    // Row 6b: Force 3-mode ISLA 0x04AE CAN fallback (unknown USM family cars, e.g. Tucson NX4)
+                    Rectangle {
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "sli3mode" ? cRailActiveBg : (sli3HelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "sli3mode"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: sli3HelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("sli3mode") }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: sli3CtrlRow.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                text: tr("3-Mode ISLA CAN Fallback (0x04AE)")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 38; verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                            Text {
+                                text: sliThreeMode
+                                      ? tr("Forced 0x04AE frames (confirmed on 2024 Elantra)")
+                                      : tr("Off — CAN frames refused on cars not yet confirmed")
+                                color: sliThreeMode ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 30; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                        }
+
+                        Row {
+                            id: sli3CtrlRow
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 12
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 104; height: 50; radius: 25
+                                color: sliThreeMode ? cAccent : cSwitchOff
+
+                                Rectangle {
+                                    width: 40; height: 40; radius: 20
+                                    y: 5
+                                    x: sliThreeMode ? 59 : 5
+                                    color: "#FFFFFF"
+                                    Behavior on x { NumberAnimation { duration: 150 } }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.selectHelp("sli3mode");
+                                        runAction(
+                                            tr("Updating 3-mode fallback..."),
+                                            "/api/sli/3mode", "extra=" + (sliThreeMode ? "off" : "on")
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
+                    // Row 6c: Speed camera (POI) alerts during CarPlay / Android Auto
+                    Rectangle {
+                        width: parent.width; height: 112
+                        color: appRoot.helpTopic === "camnav" ? cRailActiveBg : (cnHelpMa.pressed ? cRowPressed : "transparent")
+                        Rectangle { visible: appRoot.helpTopic === "camnav"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                        MouseArea { id: cnHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("camnav") }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.left: parent.left; anchors.leftMargin: 36
+                            anchors.right: cnCtrlRow.left; anchors.rightMargin: 16
+                            spacing: 4
+
+                            Text {
+                                text: tr("Speed Camera Alerts (POI)")
+                                color: cTextStrong
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: 29
+                                height: 38; verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                width: parent.width
+                            }
+                            Text {
+                                text: camNavEnabled
+                                      ? tr("Stock Navigation stays alive during CarPlay / Android Auto")
+                                      : tr("Off — camera alerts only while stock Navigation is in front")
+                                color: camNavEnabled ? cAccent : cTextSub
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(19)
+                                elide: Text.ElideRight
+                                width: parent.width
+                                height: 30; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 16
+                            }
+                        }
+
+                        Row {
+                            id: cnCtrlRow
+                            anchors.right: parent.right; anchors.rightMargin: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 12
+
+                            Rectangle {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 104; height: 50; radius: 25
+                                color: camNavEnabled ? cAccent : cSwitchOff
+
+                                Rectangle {
+                                    width: 40; height: 40; radius: 20
+                                    y: 5
+                                    x: camNavEnabled ? 59 : 5
+                                    color: "#FFFFFF"
+                                    Behavior on x { NumberAnimation { duration: 150 } }
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: {
+                                        playBeep();
+                                        appRoot.selectHelp("camnav");
+                                        runAction(
+                                            tr("Updating camera alerts..."),
+                                            "/api/camnav/set", "extra=" + (camNavEnabled ? "off" : "on")
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 32; anchors.rightMargin: 32
+                            height: 1; color: cDivider
+                        }
+                    }
+
                     // Row 7: Auto-Disable Forward Attention Warning (FAW) on Ignition (#96)
                     Rectangle {
                         width: parent.width; height: 112
@@ -11329,6 +11561,149 @@ Rectangle {
                                             "/api/settings/vehicle", "extra=" + modelData.val
                                         );
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                        anchors.leftMargin: 32; anchors.rightMargin: 32
+                        height: 1; color: cDividerStrong
+                    }
+                }
+
+                // App Update (self-OTA over car Wi-Fi)
+                Rectangle {
+                    width: parent.width; height: 150
+                    color: appRoot.helpTopic === "selfota" ? cRailActiveBg : (sfHelpMa.pressed ? cRowPressed : "transparent")
+                    Rectangle { visible: appRoot.helpTopic === "selfota"; x: 0; y: 10; width: 4; height: parent.height - 20; radius: 2; color: cAccent }
+                    MouseArea { id: sfHelpMa; anchors.fill: parent; onClicked: appRoot.selectHelp("selfota") }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left; anchors.leftMargin: 36
+                        anchors.right: sfBtnRow.left; anchors.rightMargin: 20
+                        spacing: 4
+
+                        Text {
+                            text: tr("App update")
+                            color: cTextStrong
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: 29
+                            height: 38; verticalAlignment: Text.AlignVCenter
+                        }
+                        Text {
+                            text: selfotaState === "checking" ? tr("Checking...")
+                                  : selfotaState === "downloading" ? tr("Downloading update...")
+                                  : selfotaState === "installing" ? tr("Installing update...")
+                                  : selfotaState === "installed" ? tr("Update installed — reloaded")
+                                  : (selfotaState === "available" || selfotaState === "ready")
+                                    ? tr("Update to %1 available", selfotaLatest)
+                                  : selfotaState === "up_to_date" ? tr("Up to date (%1)", selfotaLatest || selfotaCurrent)
+                                  : selfotaState === "no_internet" ? tr("Needs car Wi-Fi with internet")
+                                  : selfotaState === "error" ? tr("Update failed — see logs")
+                                  : tr("Installed: %1", selfotaCurrent)
+                            color: (selfotaState === "available" || selfotaState === "ready" || selfotaState === "installed") ? cAccent : cTextSub
+                            font.family: "HKMC_FONT_R"
+                            font.pixelSize: fs(21)
+                            elide: Text.ElideRight
+                            width: parent.width
+                            height: 34; verticalAlignment: Text.AlignVCenter
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 17
+                        }
+                    }
+
+                    Row {
+                        id: sfBtnRow
+                        anchors.right: parent.right; anchors.rightMargin: 32
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 10
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 104; height: 50; radius: 25
+                            color: selfotaAuto ? cAccent : cSwitchOff
+                            Rectangle {
+                                width: 40; height: 40; radius: 20
+                                y: 5
+                                x: selfotaAuto ? 59 : 5
+                                color: "#FFFFFF"
+                                Behavior on x { NumberAnimation { duration: 150 } }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: {
+                                    playBeep();
+                                    appRoot.selectHelp("selfota");
+                                    sfStartWaiting();
+                                    runAction(
+                                        tr("Updating auto-check..."),
+                                        "/api/selfota/auto", "extra=" + (selfotaAuto ? "off" : "on")
+                                    );
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 110; height: 56; radius: 12
+                            color: sfCheckMa.pressed ? cBtnPressed : cBtnBg
+                            border.color: sfCheckMa.pressed ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: tr("Check")
+                                color: sfCheckMa.pressed ? cAccent : cText
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(22)
+                                width: parent.width - 16; height: parent.height
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 19
+                            }
+                            MouseArea {
+                                id: sfCheckMa; anchors.fill: parent
+                                onClicked: {
+                                    playBeep();
+                                    appRoot.selectHelp("selfota");
+                                    sfStartWaiting();
+                                    runAction(
+                                        tr("Checking for updates..."),
+                                        "/api/selfota/check", ""
+                                    );
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 120; height: 56; radius: 12
+                            opacity: (selfotaState === "available" || selfotaState === "ready") ? 1.0 : 0.4
+                            color: sfInstMa.pressed ? cBtnPressed : cBtnBg
+                            border.color: sfInstMa.pressed ? cAccent : cBtnBorder
+                            border.width: 1
+                            Text {
+                                anchors.centerIn: parent
+                                text: tr("Install")
+                                color: sfInstMa.pressed ? cAccent : cText
+                                font.family: "HKMC_FONT_R"
+                                font.pixelSize: fs(22)
+                                width: parent.width - 16; height: parent.height
+                                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 19
+                            }
+                            MouseArea {
+                                id: sfInstMa; anchors.fill: parent
+                                enabled: (selfotaState === "available" || selfotaState === "ready")
+                                onClicked: {
+                                    playBeep();
+                                    appRoot.selectHelp("selfota");
+                                    sfStartWaiting();
+                                    runAction(
+                                        tr("Installing update - the screen reloads..."),
+                                        "/api/selfota/install", ""
+                                    );
                                 }
                             }
                         }

@@ -337,3 +337,15 @@ switch_phone_only_one=Solo un telefono abbinato.
 switch_phone_none=Nessun telefono abbinato trovato.
 switch_phone_busy=Cambio telefono già in corso.
 switch_phone_offline=Il bridge wireless non è in esecuzione.
+
+sli_3mode_on=Fallback CAN ISLA a 3 modi (0x04AE) attivato per questa auto.
+sli_3mode_off=Fallback CAN ISLA a 3 modi (0x04AE) disattivato (di nuovo rilevamento automatico).
+camnav_on=Avvisi autovelox attivi: la navigazione di serie resta viva durante CarPlay e Android Auto.
+camnav_off=Avvisi autovelox disattivati.
+setting_invalid=Valore dell'impostazione non valido.
+selfota_missing=Utilita di aggiornamento mancante - reinstalla IONIQ Tools.
+selfota_checking=Ricerca aggiornamenti tramite Wi-Fi...
+selfota_installing=Scarico e installo l'aggiornamento - lo schermo si ricarica da solo.
+selfota_auto_on=Ricerca giornaliera aggiornamenti via Wi-Fi dell'auto attiva.
+selfota_auto_off=Ricerca giornaliera aggiornamenti disattivata.
+selfota_available=@APP@ %s disponibile - Impostazioni, Aggiornamento app.

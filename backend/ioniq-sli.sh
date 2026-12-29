@@ -21,7 +21,7 @@
 #                - IONIQ 5 / Inster 4-mode (2D/3DL): 0x0013 [00 00 00 00 00 20 00 00] -> [00..00]
 #                - 3-mode ISLA (`ISLA_OptUsmSta`):   0x04AE [00 02 08 20 00 00 00 01] -> [00 02 08 20 00 00 00 00]
 #
-# Usage: ioniq-sli.sh {off|oem|mute2s|can4ae|can|state|watcher_state|last_event|trigger|faw_on|faw_off|faw_state|faw_last_event|faw_trigger|lka_config|lka_state|lka_last_event|lka_trigger|hud_config|hud_apply|hud_state|hud_last_event|hud_trigger|watch|restart|stop}
+# Usage: ioniq-sli.sh {off|oem|mute2s|can4ae|can|3mode_on|3mode_off|state|watcher_state|last_event|trigger|faw_on|faw_off|faw_state|faw_last_event|faw_trigger|lka_config|lka_state|lka_last_event|lka_trigger|hud_config|hud_apply|hud_state|hud_last_event|hud_trigger|watch|restart|stop}
 set -u
 
 PATH=/usr/sbin:/sbin:/usr/bin:/bin:$PATH
@@ -2375,6 +2375,27 @@ stop_watcher() {
 }
 
 case "${1:-state}" in
+    3mode_on|3mode_off)
+        # Force the 3-mode ISLA 0x04AE CAN fallback on cars whose USM family detection is unknown
+        # (e.g. Tucson NX4). Frame meaning confirmed on a 2024 Elantra (CN7); the owner verifies the
+        # cluster behavior. Taking the marker away returns to auto-detection (refuses TX when unknown).
+        mkdir -p "$BASE" 2>/dev/null || true
+        if [ "$1" = "3mode_on" ]; then
+            : > "$BASE/sli_3mode" 2>/dev/null || true
+            chmod 644 "$BASE/sli_3mode" 2>/dev/null || true
+            smack_open "$BASE/sli_3mode"
+        else
+            rm -f "$BASE/sli_3mode" 2>/dev/null || true
+        fi
+        sync 2>/dev/null || true
+        log_sli "3-mode 0x04AE fallback set to: $([ "$1" = "3mode_on" ] && echo on || echo off) (family now: $(detect_usm_can_family))"
+        [ "$(get_mode)" = "off" ] || {
+            write_sli_json "$(get_mode)" 0 0 || true
+            start_watcher
+            [ "$(query_ign_status)" = "1" ] && apply_sli "enable" "$(get_mode)" >/dev/null 2>&1 || true
+        }
+        [ "$1" = "3mode_on" ] && echo "on" || echo "off"
+        ;;
     oem|mute2s|can4ae|can)
         _nm=$(normalize_mode "$1")
         mkdir -p "$BASE" 2>/dev/null || true
@@ -2814,7 +2835,7 @@ case "${1:-state}" in
         log_sli "watcher ended"
         ;;
     *)
-        echo "Usage: $0 {off|oem|mute2s|can4ae|can|state|watcher_state|last_event|trigger|faw_on|faw_off|faw_state|faw_last_event|faw_trigger|lka_config|lka_state|lka_last_event|lka_trigger|hud_config|hud_apply|hud_state|hud_last_event|hud_trigger|watch|restart|stop}" >&2
+        echo "Usage: $0 {off|oem|mute2s|can4ae|can|3mode_on|3mode_off|state|watcher_state|last_event|trigger|faw_on|faw_off|faw_state|faw_last_event|faw_trigger|lka_config|lka_state|lka_last_event|lka_trigger|hud_config|hud_apply|hud_state|hud_last_event|hud_trigger|watch|restart|stop}" >&2
         exit 2
         ;;
 esac

@@ -1194,6 +1194,11 @@ build_tier12_status_json() {
         read_first_line "$RUN_IQ/sli.last" _slil
         [ -n "$_slil" ] && sli_last="$_slil"
     fi
+    sli_3mode=false
+    [ -f "$BASE/sli_3mode" ] && sli_3mode=true
+    cam_nav=false
+    [ -f "$BASE/cam_nav" ] && cam_nav=true
+    cn_w=false; pidfile_running "$RUN_IQ/camnav.pgid" "ioniq-camnav" && cn_w=true
     faw_en=false
     [ -f "$BASE/faw_off" ] && faw_en=true
     faw_last="none"
@@ -1370,6 +1375,8 @@ build_tier12_status_json() {
     ap_en=false; autoproj_enabled && ap_en=true
     ap_w=false; pidfile_running "$RUN_IQ/autoproj.pgid" "ioniq-autoproj" && ap_w=true
 
+    build_selfota_json
+
     jesc_var ota_cl
     jesc_var ota_last
     jesc_var sk_mode
@@ -1380,6 +1387,7 @@ build_tier12_status_json() {
     jesc_var sk_modekey
     jesc_var sli_mode
     jesc_var sli_last
+    jesc_var selfota_cur
     jesc_var faw_last
     jesc_var lka_mode
     jesc_var lka_last
@@ -1396,7 +1404,7 @@ build_tier12_status_json() {
     jesc_var bl_preset
     jesc_var bl_usb
 
-    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"auto":%s,"min_soc":%d,"max_min":%d,"elapsed_s":%d,"max_s":%d},"fastboot":{"enabled":%s,"active":%s},"autoproj":{"enabled":%s,"watcher":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"hudshim_active":%s,"swrc_swap":%s,"dual_nav":%s,"tbt_onboard":%s,"mute_pause":%s,"aa_dpi":%d,"starkey":{"mode":"%s","wheel_mode":"%s","map_mode":"%s","nav_mode":"%s","media_mode":"%s","mode_mode":"%s","watcher":%s,"toggle":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s"},"faw":{"enabled":%s,"last_event":"%s"},"lka":{"mode":"%s","last_event":"%s"},"hud":{"mode":"%s","offset":%d,"day":%d,"night":%d,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","seats_heat":"%s","seats_vent":"%s","vent_only":"%s","vent_fan":%d,"recirc":"%s","min_min":%d,"max_min":%d,"extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s","hero":%d},"fuelpanel":{"slot":"%s","bound":%s,"running":%s,"service_km":"%s","svc":%s,"drives":"%s"},"drivedata":{"on":%s,"running":%s,"fuel":%s,"price":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"radiolog":{"running":%s,"file":"%s","size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"}' \
+    T12_JSON=$(printf '"vehicle":{"setting":"%s","type":"%s","ev":%s,"pitch":"%s"},"precond":{"running":%s,"auto":%s,"min_soc":%d,"max_min":%d,"elapsed_s":%d,"max_s":%d},"fastboot":{"enabled":%s,"active":%s},"autoproj":{"enabled":%s,"watcher":%s},"ota":{"enabled":%s,"watcher":%s,"client_state":"%s","last_check":"%s"},"hudshim_active":%s,"swrc_swap":%s,"dual_nav":%s,"tbt_onboard":%s,"mute_pause":%s,"aa_dpi":%d,"starkey":{"mode":"%s","wheel_mode":"%s","map_mode":"%s","nav_mode":"%s","media_mode":"%s","mode_mode":"%s","watcher":%s,"toggle":%s},"sli":{"mode":"%s","watcher":%s,"last_event":"%s","three_mode":%s},"faw":{"enabled":%s,"last_event":"%s"},"lka":{"mode":"%s","last_event":"%s"},"hud":{"mode":"%s","offset":%d,"day":%d,"night":%d,"last_event":"%s"},"autoheat":%s,"rclimate":{"seats":"%s","seats_heat":"%s","seats_vent":"%s","vent_only":"%s","vent_fan":%d,"recirc":"%s","min_min":%d,"max_min":%d,"extend":"%s","log_enabled":%s,"watcher":%s},"statusbar":{"enabled":%s,"bound":%s},"evpanel":{"enabled":%s,"bound":%s,"slot":"%s","hero":%d},"fuelpanel":{"slot":"%s","bound":%s,"running":%s,"service_km":"%s","svc":%s,"drives":"%s"},"drivedata":{"on":%s,"running":%s,"fuel":%s,"price":"%s"},"canlog":{"running":%s,"file":"%s","lines":%d,"size_bytes":%d},"radiolog":{"running":%s,"file":"%s","size_bytes":%d},"bootlogo":{"preset":"%s","mounted":%s,"cached_bytes":%d,"usb_mp4":"%s"},"camnav":{"enabled":%s,"watcher":%s},"selfota":%s' \
         "$VEHICLE_SETTING" "$VEHICLE_TYPE" "$VEHICLE_EV" "$VEH_PITCH" \
         "$pc_run" "$pc_auto" "$pc_min_soc" "$pc_max_min" "$pc_el" "$pc_max_s" \
         "$fb_en" "$fb_act" \
@@ -1404,7 +1412,7 @@ build_tier12_status_json() {
         "$ota_en" "$ota_w" "$ota_cl" "$ota_last" \
         "$hudshim_active" "$sk_swap" "$dual_nav" "$tbt_onboard" "$mute_pause" "$aa_dpi" \
         "$sk_mode" "$sk_wheel" "$sk_map" "$sk_nav" "$sk_media" "$sk_modekey" "$sk_w" "$sk_tg" \
-        "$sli_mode" "$sli_w" "$sli_last" \
+        "$sli_mode" "$sli_w" "$sli_last" "$sli_3mode" \
         "$faw_en" "$faw_last" \
         "$lka_mode" "$lka_last" \
         "$hud_mode" "$hud_offset" "$hud_day" "$hud_night" "$hud_last" \
@@ -1415,7 +1423,26 @@ build_tier12_status_json() {
         "$fp_sl" "$fp_bd" "$fp_run" "$CUR_SERVICE_KM" "$fp_svc" "$CUR_DRIVE_LOG" \
         "$CUR_DRIVE_DATA" "$dd_run" "$dd_fuel" "$CUR_FUEL_PRICE" \
         "$can_run" "$can_file" "$can_lines" "$can_size" "$radio_rec" "$radio_file" "$radio_size" \
-        "$bl_preset" "$bl_mnt" "$bl_cache" "$bl_usb")
+        "$bl_preset" "$bl_mnt" "$bl_cache" "$bl_usb" \
+        "$cam_nav" "$cn_w" \
+        "$SELFOTA_JSON")
+}
+
+# Current version + cached self-update state (single cat; empty object when never checked)
+build_selfota_json() {
+    _cur="unknown"
+    if [ -r "$BASE/bin/version.txt" ]; then
+        read_first_line "$BASE/bin/version.txt" _cur
+    fi
+    [ -n "${_cur:-}" ] || _cur="unknown"
+    selfota_cur="$_cur"
+    if [ -r "$RUN_IQ/selfota.json" ]; then
+        read_first_line "$RUN_IQ/selfota.json" SELFOTA_JSON
+    fi
+    case "${SELFOTA_JSON:-}" in
+        \{*) : ;;
+        *) SELFOTA_JSON="{\"state\":\"idle\",\"current\":\"$selfota_cur\",\"latest\":\"\",\"asset\":\"\",\"detail\":\"\",\"last_check\":0,\"auto\":false}" ;;
+    esac
 }
 
 emit_tier12_status_json() {
@@ -3211,6 +3238,99 @@ cmd_sli_trigger() {
     trigger_result "$(/bin/sh "$_h" trigger 2>/dev/null || true)" "$(msg sli_sent)" "$(msg sli_trigger_off)"
 }
 
+cmd_sli_3mode() {
+    _h=$(helper_path ioniq-sli.sh)
+    case "${IQ_EXTRA:-}" in
+        on|1|true)
+            /bin/sh "$_h" 3mode_on >/dev/null 2>&1 || true
+            printf '{"ok":true,"enabled":true,"message":"%s"}\n' "$(msg sli_3mode_on)"
+            ;;
+        off|0|false)
+            /bin/sh "$_h" 3mode_off >/dev/null 2>&1 || true
+            printf '{"ok":true,"enabled":false,"message":"%s"}\n' "$(msg sli_3mode_off)"
+            ;;
+        *)
+            printf '{"ok":false,"error":"invalid","message":"%s"}\n' "$(msg setting_invalid)"
+            ;;
+    esac
+}
+
+cmd_camnav_set() {
+    case "${IQ_EXTRA:-}" in
+        on|1|true)
+            mkdir -p "$BASE" 2>/dev/null || true
+            : > "$BASE/cam_nav" 2>/dev/null || { save_failed; return; }
+            chmod 644 "$BASE/cam_nav" 2>/dev/null || true
+            chsmack -a '_' "$BASE/cam_nav" 2>/dev/null || true
+            _h=$(helper_path ioniq-camnav.sh)
+            if [ -n "$_h" ]; then
+                if [ "${IONIQAPP_MOCK:-0}" = "1" ]; then
+                    IONIQAPP_MOCK=1 run_bg /bin/sh "$_h" watch
+                else
+                    run_bg /bin/sh "$_h" watch
+                fi
+            fi
+            sync 2>/dev/null || true
+            printf '{"ok":true,"enabled":true,"message":"%s"}\n' "$(msg camnav_on)"
+            ;;
+        off|0|false)
+            gone "$BASE/cam_nav" || { save_failed; return; }
+            _h=$(helper_path ioniq-camnav.sh)
+            [ -n "$_h" ] || return
+            _pf="$RUN_IQ/camnav.pgid"
+            if [ -f "$_pf" ]; then
+                _cp=$(cat "$_pf" 2>/dev/null || echo "")
+                [ -n "$_cp" ] && { kill -TERM "-$_cp" 2>/dev/null || kill "$_cp" 2>/dev/null || true; }
+                rm -f "$_pf" 2>/dev/null || true
+            fi
+            sync 2>/dev/null || true
+            printf '{"ok":true,"enabled":false,"message":"%s"}\n' "$(msg camnav_off)"
+            ;;
+        *)
+            printf '{"ok":false,"error":"invalid","message":"%s"}\n' "$(msg setting_invalid)"
+            ;;
+    esac
+}
+
+selfota_bg() {  # run a selfota step in the background; the UI polls /api/status for the result
+    _h=$(helper_path ioniq-selfota.sh)
+    [ -n "$_h" ] || { printf '{"ok":false,"error":"missing","message":"%s"}\n' "$(msg selfota_missing)"; return; }
+    chmod 755 "$_h" 2>/dev/null || true
+    run_bg /bin/sh "$_h" "$1"
+    printf '{"ok":true,"message":"%s"}\n' "$2"
+}
+
+cmd_selfota_check() {
+    selfota_bg "check" "$(msg selfota_checking)"
+}
+
+cmd_selfota_install() {
+    _h=$(helper_path ioniq-selfota.sh)
+    [ -n "$_h" ] || { printf '{"ok":false,"error":"missing","message":"%s"}\n' "$(msg selfota_missing)"; return; }
+    chmod 755 "$_h" 2>/dev/null || true
+    run_bg /bin/sh -c "/bin/sh '$_h' download && /bin/sh '$_h' install"
+    printf '{"ok":true,"message":"%s"}\n' "$(msg selfota_installing)"
+}
+
+cmd_selfota_auto() {
+    case "${IQ_EXTRA:-}" in
+        on|1|true)
+            mkdir -p "$BASE" 2>/dev/null || true
+            : > "$BASE/ota_autocheck" 2>/dev/null || { save_failed; return; }
+            chmod 644 "$BASE/ota_autocheck" 2>/dev/null || true
+            chsmack -a '_' "$BASE/ota_autocheck" 2>/dev/null || true
+            printf '{"ok":true,"enabled":true,"message":"%s"}\n' "$(msg selfota_auto_on)"
+            ;;
+        off|0|false)
+            gone "$BASE/ota_autocheck" || { save_failed; return; }
+            printf '{"ok":true,"enabled":false,"message":"%s"}\n' "$(msg selfota_auto_off)"
+            ;;
+        *)
+            printf '{"ok":false,"error":"invalid","message":"%s"}\n' "$(msg setting_invalid)"
+            ;;
+    esac
+}
+
 cmd_faw_set() {
     _h=$(helper_path ioniq-sli.sh)
     _v=${IQ_EXTRA:-off}
@@ -4744,6 +4864,11 @@ run_mock() {
         aa_dpi)            cmd_aa_dpi ;;
         sli_mode)          cmd_sli_mode ;;
         sli_trigger)       cmd_sli_trigger ;;
+        sli_3mode)         cmd_sli_3mode ;;
+        camnav_set)        cmd_camnav_set ;;
+        selfota_check)     cmd_selfota_check ;;
+        selfota_install)   cmd_selfota_install ;;
+        selfota_auto)      cmd_selfota_auto ;;
         faw_set)           cmd_faw_set ;;
         faw_trigger)       cmd_faw_trigger ;;
         lka_set)           cmd_lka_set ;;
@@ -6294,7 +6419,7 @@ cmd_system_reboot() {
 case "$ACTION" in
     carplay_autostart_on|carplay_switch|carplay_mode|carplay_ev|carplay_ultra|carplay_ultra_style|carplay_radio|carplay_dock|carplay_corners|carplay_theme|carplay_hotspot|carplay_scale|\
     confirm_enable|fastboot_enable|autoproj_enable|precond_auto|precond_min_soc|precond_max_min|starkey_*|wheelkey_mode|mapkey_mode|navkey_mode|mediakey_mode|\
-    modekey_mode|swrc_swap|dual_nav|tbt_source|aa_dpi|sli_mode|faw_set|lka_set|ota_enable|avatar_set|autoheat_set|rclimate_*|statusbar_disable|evpanel_disable|evpanel_slot|evpanel_hero|drivedata_*)
+    modekey_mode|swrc_swap|dual_nav|tbt_source|aa_dpi|sli_mode|sli_3mode|camnav_set|selfota_auto|faw_set|lka_set|ota_enable|avatar_set|autoheat_set|rclimate_*|statusbar_disable|evpanel_disable|evpanel_slot|evpanel_hero|drivedata_*)
         can_save || { log "$ACTION: cannot write to $BASE"; save_failed; exit 0; } ;;
 esac
 
@@ -6361,6 +6486,11 @@ case "$ACTION" in
     aa_dpi)                cmd_aa_dpi ;;
     sli_mode)              cmd_sli_mode ;;
     sli_trigger)           cmd_sli_trigger ;;
+    sli_3mode)             cmd_sli_3mode ;;
+    camnav_set)            cmd_camnav_set ;;
+    selfota_check)         cmd_selfota_check ;;
+    selfota_install)       cmd_selfota_install ;;
+    selfota_auto)          cmd_selfota_auto ;;
     faw_set)               cmd_faw_set ;;
     faw_trigger)           cmd_faw_trigger ;;
     lka_set)               cmd_lka_set ;;

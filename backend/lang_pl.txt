@@ -337,3 +337,15 @@ switch_phone_only_one=Sparowany jest tylko jeden telefon.
 switch_phone_none=Nie znaleziono sparowanych telefonów.
 switch_phone_busy=Przełączanie telefonu już trwa.
 switch_phone_offline=Mostek bezprzewodowy nie działa.
+
+sli_3mode_on=Zapasowy kanal CAN ISLA 3-trybowy (0x04AE) wlaczony dla tego auta.
+sli_3mode_off=Zapasowy kanal CAN ISLA 3-trybowy (0x04AE) wylaczony (z powrotem automatyczne wykrywanie).
+camnav_on=Ostrzezenia o fotoradarach wlaczone: fabryczna nawigacja zostaje aktywna podczas CarPlay i Android Auto.
+camnav_off=Ostrzezenia o fotoradarach wylaczone.
+setting_invalid=Nieprawidlowa wartosc ustawienia.
+selfota_missing=Brak pomocnika aktualizacji - zainstaluj IONIQ Tools ponownie.
+selfota_checking=Wyszukiwanie aktualizacji przez Wi-Fi...
+selfota_installing=Pobieram i instaluje aktualizacje - ekran odswiezy sie sam.
+selfota_auto_on=Codzienne sprawdzanie aktualizacji przez Wi-Fi auta wlaczone.
+selfota_auto_off=Codzienne sprawdzanie aktualizacji wylaczone.
+selfota_available=@APP@ %s dostepne - Ustawienia, Aktualizacja aplikacji.
