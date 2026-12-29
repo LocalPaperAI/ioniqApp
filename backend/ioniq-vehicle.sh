@@ -37,6 +37,20 @@ vehicle_vv() {
     echo "${_vv:-$_seen}"
 }
 
+# Theme of Hyundai's apps ("-gui:1" = new2.0, 2 = genesis, 3 = eco3.0), as a folder name. Kept in $BASE/vehicle_gui
+# for boot. Prints nothing until the car has told it.
+vehicle_theme() {
+    _gui=$(launch_arg gui)
+    case "$_gui" in *[!0-9]*) _gui="" ;; esac
+    _seen=$(sed -n 's/^\([0-9][0-9]*\)$/\1/p' "$BASE/vehicle_gui" 2>/dev/null | sed -n '1p')
+    if [ -n "$_gui" ] && [ "$_gui" != "$_seen" ]; then
+        printf '%s\n' "$_gui" > "$BASE/vehicle_gui" 2>/dev/null || true
+        chmod 644 "$BASE/vehicle_gui" 2>/dev/null || true
+        chsmack -a '_' "$BASE/vehicle_gui" 2>/dev/null || true
+    fi
+    case "${_gui:-$_seen}" in 1) echo new2.0 ;; 2) echo genesis ;; 3) echo eco3.0 ;; esac
+}
+
 # Strict gate for Hyundai Inster / Casper Electric (car_type=85 / AX_E), which uses 0x558 + 0x227
 # for navigation-to-charger preconditioning instead of E-GMP's 0x4ED + 0x0C7.
 # Note: VBTConfig.json "Model Code": "SWN05LGH" is shared across Hyundai Gen5W_L head units

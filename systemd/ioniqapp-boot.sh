@@ -34,7 +34,12 @@ if [ -f "$BASE/bin/ioniq-vehicle.sh" ]; then
     . "$BASE/bin/ioniq-vehicle.sh"
 else
     has_ev_features() { return 0; }
+    vehicle_theme() { :; }
 fi
+# A car uses one theme. Only that one is laid over, all three until it is known (first start after installing).
+# Taking them away again always goes through all.
+BIND_THEMES=$(vehicle_theme)
+[ -n "$BIND_THEMES" ] && [ -d "/app/share/AppHomeScreen/qml_$BIND_THEMES" ] || BIND_THEMES=$THEMES
 
 # With the uptime, as in the logs of addioCable: at boot the clock is not set yet, and has whole seconds only.
 UPTIME_FILE=${UPTIME_FILE:-/proc/uptime}
@@ -301,7 +306,7 @@ boot_guard_settle() {
 }
 
 do_bind_confirm() {
-    for _t in $THEMES; do
+    for _t in $BIND_THEMES; do
         set_theme_paths "$_t" || continue
         [ -f "$DST_CPROF" ] || continue
         STOCK_CONFIRM_PROFILE_SHA=""
@@ -332,7 +337,7 @@ photo_layer() {
 
 do_bind_statusbar() {
     _ev=1; has_ev_features || _ev=0
-    for _t in $THEMES; do
+    for _t in $BIND_THEMES; do
         set_theme_paths "$_t" || continue
         [ "$_ev" = "1" ] || SRC_SBAR="$SRC_SBAR_NOEV"
         [ -f "$DST_SBAR" ] && [ -f "$SRC_SBAR" ] || continue
@@ -607,7 +612,7 @@ do_start() {
     ADDONS_NOW=$(addons_sum)
 
     # Auto-generate or refresh on-car patched QML per theme if missing or after a compatible firmware OTA
-    for _t in $THEMES; do
+    for _t in $BIND_THEMES; do
         set_theme_paths "$_t" || continue
         [ -f "$DST_MENU" ] && [ -f "$DST_HOME" ] || continue
 
@@ -667,8 +672,8 @@ do_start() {
         boot_guard_set "$ATTEMPTS_FILE" "$((attempts + 1))"
         sync 2>/dev/null || true
 
-        # Bind Home Grid QML across all present themes (eco3.0, new2.0, genesis)
-        for _t in $THEMES; do
+        # Bind Home Grid QML
+        for _t in $BIND_THEMES; do
             set_theme_paths "$_t" || continue
             [ -f "$DST_MENU" ] && [ -f "$DST_HOME" ] && [ -f "$META" ] || continue
             STOCK_MENU_SHA=""
@@ -729,7 +734,7 @@ do_start() {
         fi
 
         # Clear boot_attempts to 0 once AppHomeScreen stays alive for >35s
-        ( trap '' HUP; boot_guard_settle tiles ) </dev/null >/dev/null 2>&1 &
+        ( trap '' HUP; boot_guard_settle tiles; vehicle_theme ) </dev/null >/dev/null 2>&1 &
     fi
 
     [ -z "$_detect_bg" ] || wait "$_detect_bg" 2>/dev/null || true
