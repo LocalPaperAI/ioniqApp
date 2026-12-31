@@ -931,7 +931,9 @@ Item {
         { plan: "", go: function() { a.flushRcDuration(null) }, end: idle, posts: "*", name: "time of remote climate, again", see: function() { return !a.toastIsError && !a.rcDurDirty && a.rcMinMin !== 20 } },
         { plan: "slow", go: function() { warm(14); a.flushAhThresholds(null) }, end: function() { return waited >= 300 }, then: function() { app.active = false }, name: "closing during a save", see: function() { return a.ahThreshSaving } },
         { keep: true, end: function() { return waited >= 1500 }, then: function() { app.active = true }, posts: "t14", name: "saved once", see: function() { return true } },
-        { plan: "slow", end: function() { return waited >= 600 && a.backendOnline && idle() }, then: function() { warm(12); a.flushAhThresholds(null); warm(13); app.active = false }, name: "open again", see: function() { return a.ahDrvT1 === 14 } },
+        { plan: "slow", end: function() { return waited >= 600 && a.backendOnline && idle() }, then: function() { warm(12); a.flushAhThresholds(null) }, name: "open again", see: function() { return a.ahDrvT1 === 14 } },
+        // the older value has arrived before the newer one leaves: two requests sent at once may arrive in any order
+        { keep: true, end: function() { return waited >= 300 }, then: function() { warm(13); app.active = false }, posts: "t12", name: "a save on its way", see: function() { return a.ahThreshSaving } },
         { keep: true, end: function() { return waited >= 1500 }, posts: "t12 t13", name: "closing with a newer value", overlap: true, see: function() { return true } },
         { plan: "off", go: function() { app.active = true }, end: function() { return waited >= 600 }, then: function() { warm(20); a.adjustRcDuration("min", 1); a.currentTab = 1; a.currentTab = 2 }, posts: "", name: "no backend yet", see: function() { return !a.ahThreshKnown } },
         { plan: "", go: function() { a.refreshStatus() }, end: function() { return waited >= 600 && idle() }, posts: "", name: "defaults are not saved over the values of the car", see: function() { return a.ahThreshKnown && a.rcDurKnown && !a.ahThreshDirty && !a.rcDurDirty && a.ahDrvT1 === 13 } },
@@ -966,7 +968,7 @@ Item {
     }
 }
 EOF2
-show "Control, temperatures not saved" 34 85
+show "Control, temperatures not saved" 35 85
 
 # ---- the status bar: both buttons, in the colours of each theme, on electric and other cars ----
 cat > "$M/ColorOverlay.qml" <<'EOF2'
