@@ -144,6 +144,10 @@ test('Control tile label localizes per language and carries over to editor', () 
     const it = provider.rows({ioniqHomeBrand: 'hyundai', ioniqHomeLang: 'it'}, [])
     assert.equal(it[0].label, 'Controllo IONIQ')
 
+    const zh = provider.rows({ioniqHomeBrand: 'hyundai', ioniqHomeLang: 'zh'}, [])
+    assert.equal(zh[0].label, 'IONIQ 控制')
+    provider.rows({ioniqHomeBrand: 'hyundai', ioniqHomeLang: 'it'}, [])
+
     // Rearrange editor calls rows(null, args) and must retain the last active language
     const ed = provider.rows(null, [])
     assert.equal(ed[0].label, 'Controllo IONIQ')

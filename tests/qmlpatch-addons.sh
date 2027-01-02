@@ -185,7 +185,7 @@ for f in Statusbar_main.qml Statusbar_main_noev.qml; do
     grep -q 'running: iqBarSafeHost && iqBarCarplay.visible && bridgeInstalled' "$TMP/out_c_bar/$f" || fail "missing iqBarSafeHost timer gate in $f"
     grep -q 'if (!iqBarSafeHost) return' "$TMP/out_c_bar/$f" || fail "missing iqBarSafeHost onTriggered guard in $f"
 done
-grep -q '^QMLPATCH_VER=15$' "$TMP/out_c_bar/qml_stock.sha256" || fail "expected QMLPATCH_VER=15 in qml_stock.sha256"
+grep -q '^QMLPATCH_VER=16$' "$TMP/out_c_bar/qml_stock.sha256" || fail "expected QMLPATCH_VER=16 in qml_stock.sha256"
 grep -q 'd\.brand === "kia_blue"' "$TMP/out_c_bar/QHMI_HomeScreenMain_Advanced.qml" || fail "expected kia_blue in ioniqCheckStarKey()"
 grep -q 'ioniqHomeLang = d\.lang' "$TMP/out_c_bar/QHMI_HomeScreenMain_Advanced.qml" || fail "expected ioniqHomeLang update in ioniqCheckStarKey()"
 grep -q 'ioniqLang: ioniqHomeLang' "$TMP/out_c_bar/QHMI_HomeScreenMain_Advanced.qml" || fail "expected ioniqLang binding to QMenuPageNoDrag"

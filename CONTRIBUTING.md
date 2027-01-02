@@ -40,7 +40,7 @@ All changes must respect the head unit's runtime environment:
   `IoniqFuelPanel.qml` load inside `AppNavi`, which links OpenSSL 1.1.x against
   Qt 5.4's `libssl.so.1.0.2`. Use `file://` reads and `Canvas.save()` dropbox
   files only; never make HTTP `XMLHttpRequest` calls from split-screen widgets.
-- **Translations:** Keep all 9 languages (`de, en, es, fr, it, pl, sk, sv, tr`)
+- **Translations:** Keep all 11 languages (`da, de, en, es, fr, it, pl, sk, sv, tr, zh`)
   complete in `ui/lang_*.js` and `backend/lang_*.txt`, verified by
   `python3 scripts/check_i18n.py`.
 - **QML patcher parity:** Changes to `backend/ioniq-qmlpatch.c` must keep

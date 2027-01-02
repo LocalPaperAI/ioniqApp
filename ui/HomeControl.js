@@ -15,7 +15,8 @@ var controlTemplates = {
     pl: "Sterowanie %1",
     sk: "Ovládanie %1",
     sv: "%1 Kontroll",
-    tr: "%1 Kontrol"
+    tr: "%1 Kontrol",
+    zh: "%1 控制"
 }
 
 function controlLabel(prefix, code) {

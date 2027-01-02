@@ -195,7 +195,7 @@ def patch_menu_page(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "    function ioniqTileName(isTerm) {\n"
             "        if (isTerm) return \"Terminal\"\n"
             "        var pfx = (ioniqGenesis || ioniqBrand === \"genesis\") ? \"Genesis\" : (ioniqBrand === \"kia\" || ioniqBrand === \"kia_blue\") ? \"Kia\" : ioniqNew2 ? \"Hyundai\" : \"IONIQ\"\n"
-            "        var tpls = { da: \"%1 Kontrol\", de: \"%1 Steuerung\", es: \"Control %1\", fr: \"Contrôle %1\", it: \"Controllo %1\", pl: \"Sterowanie %1\", sk: \"Ovládanie %1\", sv: \"%1 Kontroll\", tr: \"%1 Kontrol\" }\n"
+            "        var tpls = { da: \"%1 Kontrol\", de: \"%1 Steuerung\", es: \"Control %1\", fr: \"Contrôle %1\", it: \"Controllo %1\", pl: \"Sterowanie %1\", sk: \"Ovládanie %1\", sv: \"%1 Kontroll\", tr: \"%1 Kontrol\", zh: \"%1 控制\" }\n"
             "        return (tpls[ioniqLang] || \"%1 Control\").replace(\"%1\", pfx)\n"
             "    }\n"
             "    property int ioniqControlSlot: -1\n"
@@ -371,6 +371,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "        if (/nastavenia/.test(tSetup)) return \"sk\"\n"
             "        if (/ayarlar/.test(tSetup)) return \"tr\"\n"
             "        if (/ajustes|configuración/.test(tSetup)) return \"es\"\n"
+            "        if (/設定/.test(tSetup)) return \"zh\"\n"
             "        if (/settings/.test(tSetup)) return \"en\"\n"
             "        if (typeof AppHomeModel !== \"undefined\" && typeof AppHomeModel.language === \"string\") {\n"
             "            var hl = AppHomeModel.language.replace(/^\\s+|\\s+$/g, \"\")\n"
@@ -403,6 +404,7 @@ def patch_home_main(src, ui_base="file:///rw_data/ioniqapp/ui"):
             "        if (/nastavenia/.test(blob)) return \"sk\"\n"
             "        if (/ayarlar/.test(blob)) return \"tr\"\n"
             "        if (/ajustes|configuración/.test(blob)) return \"es\"\n"
+            "        if (/設定/.test(blob)) return \"zh\"\n"
             "        if (/settings/.test(blob)) return \"en\"\n"
             "        if (lp === \"en\") return \"en\"\n"
             "        return \"\"\n"
@@ -1722,7 +1724,7 @@ def main():
         f.write(home_patched)
 
     meta_lines = [
-        "QMLPATCH_VER=15",
+        "QMLPATCH_VER=16",
         f"STOCK_MENU_SHA={menu_sha}",
         f"STOCK_HOME_SHA={home_sha}",
     ]

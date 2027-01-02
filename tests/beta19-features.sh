@@ -116,9 +116,9 @@ assert "AppOSDEngine.getMode() === 120" in out, "missing getMode() === 120"
 assert out.count("if (ioniqIsBattOsd())") == 3, f"expected 3 handler guards, got {out.count('if (ioniqIsBattOsd())')}"
 assert "file:///rw_data/ioniqapp/mute_batt_osd" not in out, "unexpected XHR dependency on mute_batt_osd"
 PY
-grep -q 'QMLPATCH_VER=15' "$REPO/backend/ioniq-qmlpatch.c" || fail "#211: C patcher missing QMLPATCH_VER=15"
-grep -q 'QMLPATCH_VER=15' "$REPO/patch/patch_qml.py" || fail "#211: Python patcher missing QMLPATCH_VER=15"
-grep -q '"$QMLPATCH_VER" != "15"' "$REPO/systemd/ioniqapp-boot.sh" || fail "#211: boot script missing QMLPATCH_VER=15"
+grep -q 'QMLPATCH_VER=16' "$REPO/backend/ioniq-qmlpatch.c" || fail "#211: C patcher missing QMLPATCH_VER=16"
+grep -q 'QMLPATCH_VER=16' "$REPO/patch/patch_qml.py" || fail "#211: Python patcher missing QMLPATCH_VER=16"
+grep -q '"$QMLPATCH_VER" != "16"' "$REPO/systemd/ioniqapp-boot.sh" || fail "#211: boot script missing QMLPATCH_VER=16"
 
 # Verify bake_osd_flags writes true/false directly into staged /run mainOSD.qml in-place
 cp "$OSD/out/mainOSD.qml" "$OSD/run/qml/new2.0/mainOSD.qml"

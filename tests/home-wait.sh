@@ -17,13 +17,13 @@ ask() { IQ_ACTION=carplay_wait IQ_EXTRA=$1 /bin/sh "$BASE/bin/ioniqapp-ctl.sh" <
 
 r=$(ask 100)
 case "$r" in '{"ok":true,"texts":{"phone":"Looking for the phone",'*'"close":"Close"}}') ;; *) fail "words: $r" ;; esac
-for l in de en es fr it pl sk sv tr; do
+for l in de en es fr it pl sk sv tr zh; do
     [ "$(grep -c '^opening_[a-z_]*=.' "$ROOT/backend/lang_$l.txt")" = 10 ] || fail "words in $l"
 done
 
 # in one go they are the same as one by one, in every language; a text that needs msg goes to msg
 cp "$BASE/bin/ioniq-lang.sh" "$TMP/lang.sh"
-for l in da de en es fr it pl sk sv tr; do
+for l in da de en es fr it pl sk sv tr zh; do
     echo "LANG_MODE=$l" > "$BASE/settings.conf"; fast=$(ask 100)
     printf 'msgs_json() { return 1; }\n' >> "$BASE/bin/ioniq-lang.sh"; slow=$(ask 100); cp "$TMP/lang.sh" "$BASE/bin/ioniq-lang.sh"
     [ "$fast" = "$slow" ] || fail "words in $l: $fast / $slow"

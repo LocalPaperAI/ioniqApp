@@ -24,7 +24,7 @@ is_lang() {
 }
 
 # List all installed language codes dynamically from $LANG_DIR/lang_*.txt
-# (automatically covers de, en, es, fr, it, pl, sk, sv, tr and any future language pack).
+# (automatically covers da, de, en, es, fr, it, pl, sk, sv, tr, zh and any future language pack).
 available_langs() {
     for _lf in "$LANG_DIR"/lang_*.txt; do
         [ -f "$_lf" ] || continue
@@ -56,6 +56,7 @@ normalize_lang() {
         es|es[-_.]*|esp|spa|spanish|espanol|español|castell*) _out="es" ;;
         sk|sk[-_.]*|slk|slo|svk|slovak|slovencina|slovenčina|slovenČina) _out="sk" ;;
         da|da[-_.]*|dan|dnk|danish|dansk)                 _out="da" ;;
+        zh|zh[-_.]*|zho|chi|cht|twn|chinese|繁體中文|中文)  _out="zh" ;;
         en|en[-_.]*|eng|enu|english|inglese)              _out="en" ;;
         *)
             _pfx=${_nl%%[-_.]*}
@@ -81,6 +82,7 @@ lang_display_name() {
         es) echo "Español" ;;
         sk) echo "Slovenčina" ;;
         da) echo "Dansk" ;;
+        zh) echo "繁體中文" ;;
         en) echo "English" ;;
         *)  printf '%s' "$1" | tr '[:lower:]' '[:upper:]' ;;
     esac
@@ -394,6 +396,7 @@ brand_app_name() {
         sk) printf 'Ovládanie %s\n' "$_pfx" ;;
         sv) printf '%s Kontroll\n' "$_pfx" ;;
         tr) printf '%s Kontrol\n' "$_pfx" ;;
+        zh) printf '%s 控制\n' "$_pfx" ;;
         *)  printf '%s Control\n' "$_pfx" ;;
     esac
 }

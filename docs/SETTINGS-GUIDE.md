@@ -241,7 +241,7 @@ Troubleshooting, diagnostics, and fun customization tools — safe to ignore unt
 
 ## 6. `Settings` Tab & Home Screen Icons
 
-- **`Language`:** Instantly switches all menus, pop-ups, Split-Screen dashboards, CarPlay Car Page labels, and the on-screen keyboard between **9 languages** (*English, Italiano, Français, Deutsch, Svenska, Türkçe, Polski, Español, Slovenčina*) without rebooting.
+- **`Language`:** Instantly switches all menus, pop-ups, Split-Screen dashboards, CarPlay Car Page labels, and the on-screen keyboard between **11 languages** (*English, Italiano, Français, Deutsch, Svenska, Türkçe, Polski, Español, Slovenčina, Dansk, 繁體中文*) without rebooting.
 - **`Vehicle Brand & Theme` (`Auto` / `Hyundai` / `Kia Blue` / `Kia Neon`):** Automatically matches your car's factory look (Hyundai Day/Night cyan theme, Kia Eco Blue cobalt-blue theme on `eco3.0` Kia models such as EV6, Kia Neon Purple theme on `new2.0` Kia models, or Genesis brushed-metal theme), or lets you override it manually while keeping your car's brand naming.
 - **`Vehicle Type` (`Auto` / `Electric` / `Petrol / Hybrid`):** Automatically shows EV battery features on electric cars and engine/fuel features on combustion/hybrid cars (or lets you override manually).
 - **Movable Home Screen Icons (`Control` & `Terminal`):** Just like built-in car icons, you can **press and hold** `IONIQ / Kia / Genesis Control` or `Terminal` on the car's Home screen to drag and rearrange them onto any page! (`Terminal` is a Linux command prompt for developers — everyday drivers never need to open it.)

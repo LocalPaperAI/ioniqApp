@@ -86,6 +86,14 @@ done
 assert_eq "$(normalize_lang slovenian || echo none)" "none" "Slovenian is not Slovak"
 assert_eq "$(lang_display_name sk)" "Slovenčina" "lang_display_name sk"
 
+# Traditional Chinese: from the .qm file, from names and locales
+printf '%s\n' '7fc107697000-7fc1076ca000 r--p 00000000 fd:03 136688 /app/share/AppHomeScreen/localization/qm/translation_zh-tw.qm' > "$TMP/maps_zh.txt"
+assert_eq "$(IONIQ_MAPS_FILE="$TMP/maps_zh.txt" detect_lang)" "zh" "translation_zh-tw.qm"
+for l in zh zh_TW.UTF-8 ZH-tw Chinese 繁體中文; do
+    assert_eq "$(normalize_lang "$l")" "zh" "normalize_lang $l"
+done
+assert_eq "$(lang_display_name zh)" "繁體中文" "lang_display_name zh"
+
 # 6. run_detect_and_sync preserves existing VEHICLE= and expands @BRAND@ / @TOOLS@ / @CONNECT@ tokens
 printf 'VEHICLE=ev\n' > "$SETTINGS_FILE"
 IONIQ_VERSION_FILE="$TMP/ver_5w.txt" IONIQ_VBT_CONF="$TMP/none" IONIQ_VBT_JSON="$TMP/empty_vbt.json" \
@@ -132,7 +140,7 @@ assert_eq "$(brand_app_name)" "Contrôle IONIQ" "eco3.0 keeps the IONIQ prefix (
 save_setting BRAND kia
 assert_eq "$(brand_app_name)" "Contrôle Kia" "brand chosen by hand wins (fr)"
 
-# 8. Localized brand_app_name across all 10 languages (#178)
+# 8. Localized brand_app_name across all 11 languages (#178)
 save_setting BRAND hyundai
 save_setting LANG_MODE en; save_setting LANG en
 assert_eq "$(brand_app_name)" "IONIQ Control" "brand_app_name en"
@@ -152,6 +160,8 @@ save_setting LANG_MODE sv; save_setting LANG sv
 assert_eq "$(brand_app_name)" "IONIQ Kontroll" "brand_app_name sv"
 save_setting LANG_MODE tr; save_setting LANG tr
 assert_eq "$(brand_app_name)" "IONIQ Kontrol" "brand_app_name tr"
+save_setting LANG_MODE zh; save_setting LANG zh
+assert_eq "$(brand_app_name)" "IONIQ 控制" "brand_app_name zh"
 save_setting BRAND genesis
 save_setting LANG_MODE de; save_setting LANG de
 assert_eq "$(brand_app_name)" "Genesis Steuerung" "brand_app_name genesis de"

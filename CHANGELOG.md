@@ -4,6 +4,8 @@ Notable changes to IONIQ Tools (`ioniqApp`), newest first.
 
 ## Unreleased
 
+- Traditional Chinese (`繁體中文`, `zh`) language for Taiwan: adds `ui/lang_zh.js` and `backend/lang_zh.txt` (complete, `check_i18n.py` clean), lists it under **Settings -> Language**, localizes the `%1 Control` Home tile / app name (`HomeControl.js`, `brand_app_name`, `QMLPATCH_VER=16`), and detects a Chinese head unit for **Auto (Vehicle)** via `STR_HOME_SETUP` (`設定`) and `zh*` locales / `translation_zh*.qm`.
+
 ## v2.9.0-beta20 (2027-01-01)
 
 - Fix IONIQ 5 11-bit DC charging monitor regression (`#182`): prevents 11-bit `0x326` (`d[0] = 0x01` while VCMS DC charging is active) from clearing `dc` / `chg` set by `0x25C`, while still clearing cleanly when charging stops (`#62`).

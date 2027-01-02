@@ -456,7 +456,7 @@ static char *patch_menu_page(char *src, const char *ui_base) {
         "    function ioniqTileName(isTerm) {\n"
         "        if (isTerm) return \"Terminal\"\n"
         "        var pfx = (ioniqGenesis || ioniqBrand === \"genesis\") ? \"Genesis\" : (ioniqBrand === \"kia\" || ioniqBrand === \"kia_blue\") ? \"Kia\" : ioniqNew2 ? \"Hyundai\" : \"IONIQ\"\n"
-        "        var tpls = { da: \"%1 Kontrol\", de: \"%1 Steuerung\", es: \"Control %1\", fr: \"Contrôle %1\", it: \"Controllo %1\", pl: \"Sterowanie %1\", sk: \"Ovládanie %1\", sv: \"%1 Kontroll\", tr: \"%1 Kontrol\" }\n"
+        "        var tpls = { da: \"%1 Kontrol\", de: \"%1 Steuerung\", es: \"Control %1\", fr: \"Contrôle %1\", it: \"Controllo %1\", pl: \"Sterowanie %1\", sk: \"Ovládanie %1\", sv: \"%1 Kontroll\", tr: \"%1 Kontrol\", zh: \"%1 控制\" }\n"
         "        return (tpls[ioniqLang] || \"%1 Control\").replace(\"%1\", pfx)\n"
         "    }\n"
         "    property int ioniqControlSlot: -1\n"
@@ -641,6 +641,7 @@ static char *patch_home_main(char *src, const char *ui_base) {
         "        if (/nastavenia/.test(tSetup)) return \"sk\"\n"
         "        if (/ayarlar/.test(tSetup)) return \"tr\"\n"
         "        if (/ajustes|configuración/.test(tSetup)) return \"es\"\n"
+        "        if (/設定/.test(tSetup)) return \"zh\"\n"
         "        if (/settings/.test(tSetup)) return \"en\"\n"
         "        if (typeof AppHomeModel !== \"undefined\" && typeof AppHomeModel.language === \"string\") {\n"
         "            var hl = AppHomeModel.language.replace(/^\\s+|\\s+$/g, \"\")\n"
@@ -673,6 +674,7 @@ static char *patch_home_main(char *src, const char *ui_base) {
         "        if (/nastavenia/.test(blob)) return \"sk\"\n"
         "        if (/ayarlar/.test(blob)) return \"tr\"\n"
         "        if (/ajustes|configuración/.test(blob)) return \"es\"\n"
+        "        if (/設定/.test(blob)) return \"zh\"\n"
         "        if (/settings/.test(blob)) return \"en\"\n"
         "        if (lp === \"en\") return \"en\"\n"
         "        return \"\"\n"
@@ -2181,7 +2183,7 @@ int main(int argc, char **argv) {
 
     char meta[1536];
     int mlen = snprintf(meta, sizeof(meta),
-                        "QMLPATCH_VER=15\n"
+                        "QMLPATCH_VER=16\n"
                         "STOCK_MENU_SHA=%s\n"
                         "STOCK_HOME_SHA=%s\n",
                         menu_sha, home_sha);

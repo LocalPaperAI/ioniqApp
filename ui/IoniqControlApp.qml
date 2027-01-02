@@ -1145,6 +1145,7 @@ Rectangle {
         if (/nastavenia/.test(tSetup)) return "sk";
         if (/ayarlar/.test(tSetup)) return "tr";
         if (/ajustes|configuración/.test(tSetup)) return "es";
+        if (/設定/.test(tSetup)) return "zh";
         if (/settings/.test(tSetup)) return "en";
         if (typeof AppHomeModel !== "undefined" && typeof AppHomeModel.language === "string") {
             var hl = AppHomeModel.language.replace(/^\s+|\s+$/g, "");
